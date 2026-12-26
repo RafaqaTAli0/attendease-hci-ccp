@@ -133,6 +133,32 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   border-color: #ef4444;
   color: #fff;
 }
+.proto-util-btn.feedback-cta {
+  background: #0f766e;
+  border-color: #14b8a6;
+  color: #fff;
+  font-weight: 600;
+}
+.proto-util-btn.feedback-cta:hover { background: #115e59; }
+
+/* Quick Feedback Star Picker */
+.star-row { display: flex; gap: 8px; margin: 6px 0 12px; }
+.star-btn {
+  flex: 1;
+  min-height: 44px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  border-radius: 8px;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.star-btn.selected {
+  background: #fef3c7;
+  border-color: #b45309;
+  color: #92400e;
+}
 
 /* App Shell */
 .app-shell {
@@ -717,7 +743,7 @@ textarea.form-control { min-height: 78px; resize: vertical; }
 @media (max-width: 768px) {
   html, body { overflow-x: hidden; }
   .proto-title, .proto-badge, .proto-util-btn { display: none; }
-  #recorderBtn { display: inline-flex; padding: 3px 8px; font-size: 11px; }
+  #feedbackBtn { display: inline-flex; padding: 4px 10px; font-size: 11px; }
   .proto-bar { padding: 0 10px; gap: 6px; justify-content: space-between; }
   .role-btn { padding: 4px 8px; font-size: 11px; }
   .sidebar { transform: translateX(-100%); }
