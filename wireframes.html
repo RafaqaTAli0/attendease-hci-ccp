@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Low-Fidelity Wireframes & Design Alternatives — AttendEase (CSC-301 HCI CCP)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #eceff3;
+      color: #1e293b;
+      font-family: "Segoe UI", system-ui, sans-serif;
+    }
+    header {
+      max-width: 1220px;
+      margin: 0 auto 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      border-bottom: 2px solid #334155;
+      padding-bottom: 12px;
+    }
+    h1 { margin: 0; font-size: 21px; }
+    .meta { font-size: 12.5px; color: #475569; }
+    .back-link {
+      text-decoration: none;
+      background: #1e293b;
+      color: #fff;
+      padding: 7px 14px;
+      border-radius: 5px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .board {
+      max-width: 1220px;
+      margin: 0 auto 28px;
+      background: #ffffff;
+      border: 2px solid #64748b;
+      border-radius: 8px;
+      padding: 18px;
+      page-break-inside: avoid;
+    }
+    .board h2 {
+      margin: 0 0 4px;
+      font-size: 15.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #0f172a;
+    }
+    .board .cap { font-size: 12px; color: #475569; margin: 0 0 14px; }
+    .wf-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .wf-grid-3 { display: grid; grid-template-columns: 1.3fr 1.3fr 0.72fr; gap: 16px; }
+    .wf-frame {
+      border: 2px solid #475569;
+      background: #f8fafc;
+      border-radius: 4px;
+      overflow: hidden;
+      font-family: "Consolas", "Courier New", monospace;
+      font-size: 11px;
+    }
+    .wf-frame-bar {
+      background: #cbd5e1;
+      border-bottom: 1.5px solid #475569;
+      padding: 5px 10px;
+      font-weight: 700;
+      display: flex;
+      justify-content: space-between;
+    }
+    .wf-shell { display: flex; min-height: 220px; }
+    .wf-side {
+      width: 112px;
+      border-right: 1.5px dashed #64748b;
+      padding: 8px;
+      background: #e2e8f0;
+      flex-shrink: 0;
+    }
+    .wf-nav {
+      border: 1px solid #64748b;
+      background: #fff;
+      padding: 4px 6px;
+      margin-bottom: 5px;
+      font-size: 10px;
+    }
+    .wf-nav.active { background: #334155; color: #fff; font-weight: 700; }
+    .wf-main { flex: 1; padding: 10px; }
+    .wf-row { display: flex; gap: 7px; margin-bottom: 8px; }
+    .wf-box {
+      border: 1.5px solid #64748b;
+      background: #fff;
+      padding: 6px 8px;
+      flex: 1;
+      text-align: center;
+    }
+    .wf-box.tall { min-height: 62px; text-align: left; }
+    .wf-alert {
+      border: 2px dashed #0f172a;
+      background: #e2e8f0;
+      padding: 5px 8px;
+      margin-bottom: 8px;
+      font-weight: 700;
+    }
+    .wf-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 10px; }
+    .wf-table th, .wf-table td { border: 1px solid #64748b; padding: 4px 5px; text-align: left; background: #fff; }
+    .wf-table th { background: #cbd5e1; }
+    .wf-btn {
+      display: inline-block;
+      border: 1.5px solid #0f172a;
+      background: #cbd5e1;
+      padding: 3px 8px;
+      font-weight: 700;
+      font-size: 10px;
+    }
+    .wf-btn.dark { background: #334155; color: #fff; }
+    .wf-pill {
+      display: inline-block;
+      border: 1px solid #334155;
+      padding: 2px 6px;
+      margin-right: 2px;
+      background: #fff;
+      font-size: 9.5px;
+    }
+    .wf-pill.on { background: #334155; color: #fff; font-weight: 700; }
+    .verdict {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-left: 4px solid #334155;
+      background: #f1f5f9;
+      font-size: 12px;
+    }
+    .verdict.win { border-left-color: #0f766e; background: #ecfdf5; }
+    .anno { font-size: 10px; color: #334155; font-style: italic; margin-top: 5px; }
+    .wf-mobile { max-width: 240px; margin: 0 auto; border-radius: 14px; border: 3px solid #334155; }
+    .wf-m-nav { display: flex; border-top: 1.5px solid #475569; background: #e2e8f0; }
+    .wf-m-nav div { flex: 1; text-align: center; padding: 5px 2px; font-size: 9px; border-right: 1px solid #94a3b8; }
+    .wf-m-nav div:last-child { border-right: none; }
+    @media (max-width: 900px) {
+      .wf-grid, .wf-grid-3 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AttendEase — Low-Fidelity Wireframes & Design Alternatives</h1>
+      <div class="meta">CSC-301 Introduction to HCI • Complex Computing Problem (UET Lahore) • Stage: Structural Blueprint</div>
+    </div>
+    <a class="back-link" href="index.html">← Back to Interactive Prototype</a>
+  </header>
+
+  <!-- BOARD 1: Low-Fidelity Wireframes -->
+  <section class="board" id="board-lofi">
+    <h2>Board 1 — Low-Fidelity Grayscale Wireframes (Core Screens)</h2>
+    <p class="cap">Created prior to visual styling to validate layout hierarchy, information architecture, navigation depth, and mobile responsiveness across all three roles.</p>
+    <div class="wf-grid-3">
+      <!-- Student Desktop -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>[WF-1] Student Dashboard</span><span>1440px</span></div>
+        <div class="wf-shell">
+          <div class="wf-side">
+            <div style="font-weight:700;margin-bottom:8px;">[LOGO] App</div>
+            <div class="wf-nav active">Dashboard</div>
+            <div class="wf-nav">My History</div>
+            <div class="wf-nav">Requests (1)</div>
+            <div class="wf-nav">Help/Policy</div>
+            <div style="margin-top:46px;font-size:9px;border-top:1px dashed #64748b;padding-top:4px;">[User: Student]<br>Private View</div>
+          </div>
+          <div class="wf-main">
+            <div class="wf-alert">[!] Alert: CSC-308 below 75% (62.5%)</div>
+            <div class="wf-row">
+              <div class="wf-box"><strong>[KPI]</strong><br>Overall %</div>
+              <div class="wf-box"><strong>[KPI]</strong><br>Courses</div>
+              <div class="wf-box"><strong>[KPI]</strong><br>At Risk</div>
+            </div>
+            <div class="wf-box tall">
+              <strong>Course Progress List</strong><br>
+              CSC-301 [||||||||  ] 77.8%<br>
+              CSC-214 [||||||||| ] 100%<br>
+              CSC-308 [|||||     ] 62.5% [!]
+            </div>
+            <div class="anno">Note: Zero peer data shown (privacy constraint).</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Teacher Mark Attendance -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>[WF-2] Teacher: Mark Sheet</span><span>1440px</span></div>
+        <div class="wf-shell">
+          <div class="wf-side">
+            <div style="font-weight:700;margin-bottom:8px;">[LOGO] App</div>
+            <div class="wf-nav">Dashboard</div>
+            <div class="wf-nav active">Mark Sheet</div>
+            <div class="wf-nav">Search/Filter</div>
+            <div class="wf-nav">Requests (2)</div>
+            <div class="wf-nav">Reports</div>
+          </div>
+          <div class="wf-main">
+            <div class="wf-row">
+              <div class="wf-box">[Course: CSC-301 v]</div>
+              <div class="wf-box">[Date: 2026-12-26]</div>
+            </div>
+            <table class="wf-table">
+              <tr><th>Roll</th><th>Name</th><th>%</th><th>Status</th></tr>
+              <tr><td>CS-401</td><td>Hamza S.</td><td>100%</td><td>[Present v]</td></tr>
+              <tr><td>CS-405</td><td>Ali H.</td><td>55.6%</td><td>[Absent v]</td></tr>
+              <tr><td>CS-412</td><td>Ayesha T.</td><td>77.8%</td><td>[Present v]</td></tr>
+            </table>
+            <div style="text-align:right;margin-top:8px;">
+              <span class="wf-btn">Load Past</span> <span class="wf-btn dark">Save Attendance</span>
+            </div>
+            <div class="anno">Sessions &gt;48h show [LOCKED] banner.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mobile Wireframe -->
+      <div class="wf-frame wf-mobile">
+        <div class="wf-frame-bar"><span>[WF-3] Mobile</span><span>375px</span></div>
+        <div class="wf-main" style="min-height:190px">
+          <div style="display:flex;justify-content:space-between;border-bottom:1px solid #64748b;padding-bottom:4px;margin-bottom:6px;">
+            <span>[=] Menu</span><strong>Dashboard</strong>
+          </div>
+          <div class="wf-alert" style="font-size:9.5px;">[!] CSC-308 &lt; 75%</div>
+          <div class="wf-row">
+            <div class="wf-box" style="font-size:9.5px">Overall<br><strong>81.8%</strong></div>
+            <div class="wf-box" style="font-size:9.5px">At Risk<br><strong>1</strong></div>
+          </div>
+          <div class="wf-box" style="text-align:left;font-size:9.5px">
+            <strong>CSC-301</strong> [||||| ] 77.8%<br>
+            <strong>CSC-214</strong> [||||||] 100%<br>
+            <strong>CSC-308</strong> [|||   ] 62.5%
+          </div>
+          <div style="text-align:center;margin-top:7px;"><span class="wf-btn dark" style="width:100%">+ Request Correction</span></div>
+        </div>
+        <div class="wf-m-nav">
+          <div><strong>Home</strong></div><div>History</div><div>Req</div><div>Help</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wf-grid" style="margin-top:16px">
+      <!-- Admin Overview & Audit -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>[WF-4] Admin: Escalations & Audit Trail</span><span>1440px</span></div>
+        <div class="wf-shell" style="min-height:160px">
+          <div class="wf-side">
+            <div class="wf-nav active">Overview</div>
+            <div class="wf-nav">Requests</div>
+            <div class="wf-nav">Reports</div>
+            <div class="wf-nav">Audit Log</div>
+            <div class="wf-nav">Policies</div>
+          </div>
+          <div class="wf-main">
+            <table class="wf-table">
+              <tr><th>Req</th><th>Course/Date</th><th>Status</th><th>Action</th></tr>
+              <tr><td>2038</td><td>CSC-301 Dec 9 (Locked)</td><td>ESCALATED</td><td>[Approve][Reject]</td></tr>
+              <tr><td>2041</td><td>CSC-301 Dec 16</td><td>PENDING</td><td>[Approve][Reject]</td></tr>
+            </table>
+            <div class="wf-box" style="margin-top:8px;text-align:left;font-size:9.5px">
+              <strong>[AUDIT LOG — IMMUTABLE]</strong><br>
+              • Dec 24 10:52 — Dr. Kamran saved CSC-301 (13P/2A/1L)<br>
+              • Dec 12 09:30 — REQ-2038 escalated to Admin
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Correction Request Modal/Flow -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>[WF-5] Report & Correction Flow</span><span>1440px</span></div>
+        <div class="wf-main" style="min-height:160px">
+          <div class="wf-row">
+            <div class="wf-box" style="text-align:left">
+              <strong>Correction Request Form</strong><br>
+              Course: [________________]<br>
+              Date: &nbsp; [YYYY-MM-DD______]<br>
+              Proof: &nbsp;[Upload/FileName__]<br>
+              Reason: [________________]<br>
+              <div style="margin-top:6px"><span class="wf-btn dark">Submit Request</span></div>
+            </div>
+            <div class="wf-box" style="text-align:left">
+              <strong>Report Export Panel</strong><br>
+              Course: [CSC-301 v]<br>
+              [x] Mask student IDs/names<br>
+              Summary: Avg 86.8% | Risk: 4<br>
+              <div style="margin-top:6px"><span class="wf-btn">Print</span> <span class="wf-btn dark">Export CSV</span></div>
+            </div>
+          </div>
+          <div class="anno">Note: Student request form starts empty in v1 (to test recall vs. contextual pre-fill).</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- BOARD 2: Comparative Alternative Designs (CCP Attribute A2) -->
+  <section class="board" id="board-alts">
+    <h2>Board 2 — Comparative Analysis of Alternative Interface Designs (A2)</h2>
+    <p class="cap">Alternative interaction paradigms evaluated against Fitts's Law, Hick's Law, Cognitive Load, and Error Prevention before finalizing v2.</p>
+
+    <div class="wf-grid">
+      <!-- Option A: Dropdown Matrix -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>OPTION A — Dropdown Table (Tested in v1)</span><span>2 clicks / student</span></div>
+        <div class="wf-main">
+          <table class="wf-table">
+            <tr><th>Roll No</th><th>Student</th><th>Status Dropdown</th></tr>
+            <tr><td>2023-CS-401</td><td>Hamza Siddiqui</td><td>[ Present &nbsp;&nbsp;&nbsp;▾ ]</td></tr>
+            <tr><td>2023-CS-402</td><td>Fatima Zahra</td><td>[ Present &nbsp;&nbsp;&nbsp;▾ ]</td></tr>
+            <tr><td>2023-CS-405</td><td>Ali Hassan</td><td>[ Absent &nbsp;&nbsp;&nbsp;&nbsp;▾ ]</td></tr>
+          </table>
+          <div style="margin-top:8px;text-align:right;font-size:10px;">(No sticky bar • Scroll to bottom to Save)</div>
+          <div class="verdict">
+            <strong>Trade-offs:</strong> Familiar form pattern, compact horizontal width. However, requires <strong>2 clicks per student</strong>, hides sibling options, increases visual scanning time, and lacks live P/A/L tally feedback.
+          </div>
+        </div>
+      </div>
+
+      <!-- Option B: Segmented 1-Tap Toggle Pills -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>OPTION B — 1-Tap Segmented Pills + Sticky Bar</span><span>1 click / student</span></div>
+        <div class="wf-main">
+          <div style="display:flex;justify-content:space-between;background:#e2e8f0;padding:4px 6px;border:1px solid #475569;margin-bottom:6px;font-size:9.5px">
+            <strong>Live: P:2 | A:1 | L:0</strong>
+            <span class="wf-btn">Mark All Present</span>
+          </div>
+          <table class="wf-table">
+            <tr><th>Roll No</th><th>Student</th><th>Quick Toggle</th></tr>
+            <tr><td>2023-CS-401</td><td>Hamza Siddiqui</td><td><span class="wf-pill on">P</span><span class="wf-pill">A</span><span class="wf-pill">L</span></td></tr>
+            <tr><td>2023-CS-402</td><td>Fatima Zahra</td><td><span class="wf-pill on">P</span><span class="wf-pill">A</span><span class="wf-pill">L</span></td></tr>
+            <tr><td>2023-CS-405</td><td>Ali Hassan</td><td><span class="wf-pill">P</span><span class="wf-pill on">A</span><span class="wf-pill">L</span></td></tr>
+          </table>
+          <div class="verdict win">
+            <strong>Recommended Winner (Fitts's &amp; Hick's Law):</strong> Cuts clicks by <strong>50%</strong> (16 clicks vs. 32 clicks for a 16-student blank sheet), keeps all 3 choices visible (Recognition &gt; Recall), and adds real-time P/A/L tally + sticky Save.
+          </div>
+        </div>
+      </div>
+
+      <!-- Nav Alternative A vs B -->
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>NAV OPTION A — Dense Multi-Level Top Bar</span><span>Rejected</span></div>
+        <div class="wf-main">
+          <div style="background:#cbd5e1;padding:6px;border:1px solid #475569;font-size:9.5px">
+            Home | Courses ▾ | Attendance ▾ | Requests ▾ | Reports ▾ | Admin ▾ | Audit ▾ | Help
+          </div>
+          <div class="verdict">
+            <strong>Why Rejected:</strong> 8+ competing dropdown menus increase cognitive load (Miller's Law), hide role boundaries, and wrap awkwardly on tablets/laptops (1024px) and phones.
+          </div>
+        </div>
+      </div>
+
+      <div class="wf-frame">
+        <div class="wf-frame-bar"><span>NAV OPTION B — Role-Scoped Left Sidebar</span><span>Selected</span></div>
+        <div class="wf-main">
+          <div style="display:flex;gap:8px;align-items:center">
+            <div style="width:110px;border:1px solid #475569;padding:5px;background:#e2e8f0;font-size:9.5px">
+              <strong>[Student: 4]</strong><br>Dashboard<br>History<br>Requests<br>Help
+            </div>
+            <div style="flex:1;font-size:10px">
+              Max 4–6 role-relevant items; unread request count badge; collapses into hamburger drawer at &le;768px.
+            </div>
+          </div>
+          <div class="verdict win">
+            <strong>Why Selected:</strong> Minimizes visual clutter, enforces progressive disclosure &amp; RBAC clarity, scales smoothly across desktop, tablet, and mobile.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>
