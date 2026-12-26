@@ -1272,57 +1272,152 @@ function showToast(msg, type = "info") {
   setTimeout(() => el.remove(), 3600);
 }
 
-/* ---------- QUICK FEEDBACK → WHATSAPP ---------- */
-let qfRating = 0;
-let qfDevice = window.innerWidth <= 768 ? "Phone" : "Laptop";
+/* ---------- QUICK TAP-ONLY FEEDBACK → WHATSAPP ---------- */
+const QF_ISSUE_OPTIONS = [
+  "Nothing (looks good)",
+  "Marking dropdowns feel slow",
+  "Request form needs auto-fill",
+  "Hard to find <75% filter",
+  "Table cuts off on phone",
+  "Admin queue needs status tabs",
+  "Colors / icons / text unclear",
+  "Other"
+];
+
+let qfData = {
+  rating: 0,
+  tried: "All 3",
+  tech: "Moderate",
+  clarity: "4",
+  speed: "4",
+  privacy: "4",
+  useAgain: "Yes",
+  issues: [],
+  otherText: ""
+};
 
 function openQuickFeedback() {
-  qfDevice = window.innerWidth <= 768 ? "Phone" : "Laptop";
+  const device = window.innerWidth <= 768 ? "Phone" : "Laptop";
+  const showOther = qfData.issues.includes("Other");
   openModal(
-    "Quick 20-Second Feedback",
-    `<p style="margin-top:0" class="text-muted">Help improve AttendEase! Tap a rating and optionally note anything confusing.</p>
-     <div class="form-group mb-0">
-       <label>1. How easy was it to use? (1 = Hard, 5 = Easy)</label>
-       <div class="star-row" role="group" aria-label="Rating out of 5">
-         ${[1,2,3,4,5].map(n => `<button type="button" class="star-btn ${qfRating===n?"selected":""}" data-star="${n}" onclick="selectQfStar(${n})">${n} ★</button>`).join("")}
+    "Quick 15-Second Feedback (No Typing)",
+    `<div class="qf-section">
+       <label>1. Overall ease of use? *</label>
+       <div class="star-row" role="group" aria-label="Overall rating out of 5">
+         ${[1,2,3,4,5].map(n => `<button type="button" class="star-btn ${qfData.rating===n?"selected":""}" data-star="${n}" onclick="selectQfStar(${n})">${n} ★</button>`).join("")}
        </div>
      </div>
-     <div class="form-group">
-       <label for="qfComment">2. Anything confusing or hard to use? (Optional)</label>
-       <textarea id="qfComment" class="form-control" placeholder="e.g., Couldn't find the below 75% filter on phone..."></textarea>
+
+     <div class="qf-section">
+       <label>2. Which part did you try?</label>
+       <div class="chip-row">
+         ${["Student","Teacher","Admin","All 3"].map(v => `<button type="button" class="chip-btn ${qfData.tried===v?"selected":""}" onclick="setQfField('tried','${v}',this)">${v}</button>`).join("")}
+       </div>
      </div>
-     <div class="form-hint">Device detected: <strong>${qfDevice}</strong> • Role viewed: <strong>${currentRole}</strong></div>`,
+
+     <div class="qf-section">
+       <label>3. Your tech comfort level</label>
+       <div class="chip-row">
+         ${["Beginner","Moderate","Tech-Savvy"].map(v => `<button type="button" class="chip-btn ${qfData.tech===v?"selected":""}" onclick="setQfField('tech','${v}',this)">${v}</button>`).join("")}
+       </div>
+     </div>
+
+     <div class="qf-section">
+       <label>4. Quick ratings (1 = Poor, 5 = Great)</label>
+       <div class="qf-mini-grid">
+         <div>
+           <label for="qfClarity">Alerts &amp; clarity</label>
+           <select id="qfClarity" class="form-control" onchange="qfData.clarity=this.value">
+             ${["5","4","3","2","1"].map(v => `<option value="${v}" ${qfData.clarity===v?"selected":""}>${v} / 5</option>`).join("")}
+           </select>
+         </div>
+         <div>
+           <label for="qfSpeed">Speed / steps</label>
+           <select id="qfSpeed" class="form-control" onchange="qfData.speed=this.value">
+             ${["5","4","3","2","1"].map(v => `<option value="${v}" ${qfData.speed===v?"selected":""}>${v} / 5</option>`).join("")}
+           </select>
+         </div>
+         <div>
+           <label for="qfPrivacy">Privacy trust</label>
+           <select id="qfPrivacy" class="form-control" onchange="qfData.privacy=this.value">
+             ${["5","4","3","2","1"].map(v => `<option value="${v}" ${qfData.privacy===v?"selected":""}>${v} / 5</option>`).join("")}
+           </select>
+         </div>
+       </div>
+     </div>
+
+     <div class="qf-section">
+       <label>5. Anything confusing? (Tap all that apply)</label>
+       <div class="chip-row">
+         ${QF_ISSUE_OPTIONS.map((opt, idx) => {
+           const sel = qfData.issues.includes(opt);
+           const cls = opt.startsWith("Nothing") ? "good" : "issue";
+           return `<button type="button" class="chip-btn ${cls} ${sel?"selected":""}" onclick="toggleQfIssue(${idx}, this)">${escapeHtml(opt)}</button>`;
+         }).join("")}
+       </div>
+       <input id="qfOther" class="form-control mt-2 ${showOther?"":"hidden"}" placeholder="Short note (optional)..." value="${escapeHtml(qfData.otherText)}" oninput="qfData.otherText=this.value">
+     </div>
+
+     <div class="qf-section mb-0">
+       <label>6. Prefer this over paper / old portal?</label>
+       <div class="chip-row">
+         ${["Yes","Maybe","No"].map(v => `<button type="button" class="chip-btn ${qfData.useAgain===v?"selected":""}" onclick="setQfField('useAgain','${v}',this)">${v}</button>`).join("")}
+       </div>
+       <div class="form-hint mt-2">Auto-detected device: <strong>${device}</strong></div>
+     </div>`,
     `<button type="button" class="btn btn-secondary btn-sm" onclick="copyQuickFeedback()">Copy Text</button>
      <button type="button" class="btn btn-success" onclick="sendQuickFeedbackWhatsApp()">Send on WhatsApp</button>`
   );
 }
 function selectQfStar(n) {
-  qfRating = n;
+  qfData.rating = n;
   document.querySelectorAll(".star-btn").forEach(b => b.classList.toggle("selected", Number(b.dataset.star) === n));
 }
+function setQfField(field, val, btn) {
+  qfData[field] = val;
+  btn.parentElement.querySelectorAll(".chip-btn").forEach(b => b.classList.remove("selected"));
+  btn.classList.add("selected");
+}
+function toggleQfIssue(idx, btn) {
+  const opt = QF_ISSUE_OPTIONS[idx];
+  const isNone = opt === "Nothing (looks good)";
+  if (isNone) {
+    qfData.issues = qfData.issues.includes(opt) ? [] : [opt];
+  } else {
+    qfData.issues = qfData.issues.filter(x => x !== "Nothing (looks good)");
+    if (qfData.issues.includes(opt)) qfData.issues = qfData.issues.filter(x => x !== opt);
+    else qfData.issues.push(opt);
+  }
+  btn.parentElement.querySelectorAll(".chip-btn").forEach((b, i) => {
+    b.classList.toggle("selected", qfData.issues.includes(QF_ISSUE_OPTIONS[i]));
+  });
+  const otherEl = document.getElementById("qfOther");
+  if (otherEl) otherEl.classList.toggle("hidden", !qfData.issues.includes("Other"));
+}
 function buildQuickFeedbackText() {
-  const commentEl = document.getElementById("qfComment");
-  const comment = commentEl ? commentEl.value.trim() : "";
+  const device = window.innerWidth <= 768 ? "Phone" : "Laptop";
+  const issuesList = qfData.issues.map(i => i === "Other" && qfData.otherText.trim() ? `Other: ${qfData.otherText.trim()}` : i);
   return [
-    "AttendEase v1 Review:",
-    `Rating: ${qfRating || "?"}/5`,
-    `Device: ${qfDevice}`,
-    `Confusing / Suggestion: ${comment || "None"}`
+    "AttendEase v1 Review",
+    `Device: ${device} | Tech: ${qfData.tech} | Tried: ${qfData.tried}`,
+    `Ease: ${qfData.rating}/5 | Clarity: ${qfData.clarity}/5 | Speed: ${qfData.speed}/5 | Privacy: ${qfData.privacy}/5`,
+    `Prefer vs old: ${qfData.useAgain}`,
+    `Issues: ${issuesList.length ? issuesList.join(", ") : "None selected"}`
   ].join("\n");
 }
 function sendQuickFeedbackWhatsApp() {
-  if (!qfRating) {
-    showToast("Please tap a rating (1 to 5) first.", "warn");
+  if (!qfData.rating) {
+    showToast("Please tap a star rating (1–5) at the top first.", "warn");
     return;
   }
   const url = `https://wa.me/?text=${encodeURIComponent(buildQuickFeedbackText())}`;
   window.open(url, "_blank", "noopener");
-  showToast("Opening WhatsApp — just pick the chat and hit Send!", "success");
+  showToast("Opening WhatsApp — pick the chat and hit Send!", "success");
   closeModal();
 }
 function copyQuickFeedback() {
-  if (!qfRating) {
-    showToast("Please tap a rating (1 to 5) first.", "warn");
+  if (!qfData.rating) {
+    showToast("Please tap a star rating (1–5) at the top first.", "warn");
     return;
   }
   const txt = buildQuickFeedbackText();
