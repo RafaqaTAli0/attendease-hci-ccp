@@ -1272,6 +1272,67 @@ function showToast(msg, type = "info") {
   setTimeout(() => el.remove(), 3600);
 }
 
+/* ---------- QUICK FEEDBACK → WHATSAPP ---------- */
+let qfRating = 0;
+let qfDevice = window.innerWidth <= 768 ? "Phone" : "Laptop";
+
+function openQuickFeedback() {
+  qfDevice = window.innerWidth <= 768 ? "Phone" : "Laptop";
+  openModal(
+    "Quick 20-Second Feedback",
+    `<p style="margin-top:0" class="text-muted">Help improve AttendEase! Tap a rating and optionally note anything confusing.</p>
+     <div class="form-group mb-0">
+       <label>1. How easy was it to use? (1 = Hard, 5 = Easy)</label>
+       <div class="star-row" role="group" aria-label="Rating out of 5">
+         ${[1,2,3,4,5].map(n => `<button type="button" class="star-btn ${qfRating===n?"selected":""}" data-star="${n}" onclick="selectQfStar(${n})">${n} ★</button>`).join("")}
+       </div>
+     </div>
+     <div class="form-group">
+       <label for="qfComment">2. Anything confusing or hard to use? (Optional)</label>
+       <textarea id="qfComment" class="form-control" placeholder="e.g., Couldn't find the below 75% filter on phone..."></textarea>
+     </div>
+     <div class="form-hint">Device detected: <strong>${qfDevice}</strong> • Role viewed: <strong>${currentRole}</strong></div>`,
+    `<button type="button" class="btn btn-secondary btn-sm" onclick="copyQuickFeedback()">Copy Text</button>
+     <button type="button" class="btn btn-success" onclick="sendQuickFeedbackWhatsApp()">Send on WhatsApp</button>`
+  );
+}
+function selectQfStar(n) {
+  qfRating = n;
+  document.querySelectorAll(".star-btn").forEach(b => b.classList.toggle("selected", Number(b.dataset.star) === n));
+}
+function buildQuickFeedbackText() {
+  const commentEl = document.getElementById("qfComment");
+  const comment = commentEl ? commentEl.value.trim() : "";
+  return [
+    "AttendEase v1 Review:",
+    `Rating: ${qfRating || "?"}/5`,
+    `Device: ${qfDevice}`,
+    `Confusing / Suggestion: ${comment || "None"}`
+  ].join("\n");
+}
+function sendQuickFeedbackWhatsApp() {
+  if (!qfRating) {
+    showToast("Please tap a rating (1 to 5) first.", "warn");
+    return;
+  }
+  const url = `https://wa.me/?text=${encodeURIComponent(buildQuickFeedbackText())}`;
+  window.open(url, "_blank", "noopener");
+  showToast("Opening WhatsApp — just pick the chat and hit Send!", "success");
+  closeModal();
+}
+function copyQuickFeedback() {
+  if (!qfRating) {
+    showToast("Please tap a rating (1 to 5) first.", "warn");
+    return;
+  }
+  const txt = buildQuickFeedbackText();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => showToast("Feedback copied! Paste it into WhatsApp.", "success"));
+  } else {
+    prompt("Copy this feedback:", txt);
+  }
+}
+
 /* ---------- USABILITY TEST RECORDER (Facilitator Helper) ---------- */
 function toggleRecorder() {
   const open = document.getElementById("recorderDrawer").classList.toggle("open");
