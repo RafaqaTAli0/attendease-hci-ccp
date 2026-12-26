@@ -141,16 +141,16 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
 }
 .proto-util-btn.feedback-cta:hover { background: #115e59; }
 
-/* Quick Feedback Star Picker */
-.star-row { display: flex; gap: 8px; margin: 6px 0 12px; }
+/* Quick Feedback Star Picker & Tap-Only Chips */
+.star-row { display: flex; gap: 6px; margin: 4px 0 10px; }
 .star-btn {
   flex: 1;
-  min-height: 44px;
+  min-height: 40px;
   border: 1.5px solid var(--border-strong);
   background: var(--surface);
   color: var(--text-muted);
-  border-radius: 8px;
-  font-size: 16px;
+  border-radius: 7px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -158,6 +158,54 @@ button, input, select, textarea { font-family: inherit; font-size: inherit; }
   background: #fef3c7;
   border-color: #b45309;
   color: #92400e;
+}
+.qf-section { margin-bottom: 11px; }
+.qf-section > label {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy);
+  margin-bottom: 5px;
+}
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn {
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1.25;
+  text-align: left;
+}
+.chip-btn:hover { background: var(--surface-alt); color: var(--text); }
+.chip-btn.selected {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #fff;
+  font-weight: 600;
+}
+.chip-btn.issue.selected {
+  background: var(--crimson-soft);
+  border-color: var(--crimson);
+  color: var(--crimson);
+}
+.chip-btn.good.selected {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.qf-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.qf-mini-grid label { font-size: 11px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 3px; }
+.qf-mini-grid select { padding: 6px 6px; font-size: 12px; }
+@media (max-width: 480px) {
+  .qf-mini-grid { grid-template-columns: 1fr 1fr; }
 }
 
 /* App Shell */
