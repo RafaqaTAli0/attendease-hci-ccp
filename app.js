@@ -1,1568 +1,1189 @@
-/* AttendEase — Interactive Prototype Logic (v1.0 Initial)
- * CSC-301 Introduction to Human Computer Interaction — CCP
- * Pure front-end prototype using localStorage for persistence (no backend required).
+/* AttendEase v2.0 — Clean, Fast, Mobile-First Interactive Prototype
+ * Built directly from v1.0 real user feedback & heuristic findings.
  */
 
-const STORAGE_KEY = "attendease_ccp_v1_state";
-const RECORDER_KEY = "attendease_ccp_v1_tests";
+const STORE_KEY = "attendease_ccp_v2_state";
+const TEST_KEY  = "attendease_ccp_v2_tests";
 
-const TEST_TASKS = [
-  { id: "T1", role: "teacher", label: "Mark today's attendance (2026-12-26) for CSC-301, mark Ali Hassan Absent, and save." },
-  { id: "T2", role: "student", label: "As Student, find your lowest-attendance course (<75%) and submit a correction request for CSC-301 (2026-12-23)." },
-  { id: "T3", role: "teacher", label: "Find all students below 75% in CSC-301 using Search & Filter." },
-  { id: "T4", role: "teacher", label: "Generate & export a CSV attendance report for CSC-301." },
-  { id: "T5", role: "admin",   label: "As Admin, review and approve/reject the escalated correction request (REQ-2038) and verify the Audit Log." }
+const TASKS = [
+  { id: "T1", role: "teacher", text: "Mark CSC-301 today, set Ali Hassan Absent, and save." },
+  { id: "T2", role: "student", text: "Dispute CSC-301 (2026-12-23) directly from History." },
+  { id: "T3", role: "teacher", text: "Find <75% students in CSC-301 using quick pill." },
+  { id: "T4", role: "teacher", text: "Preview & export CSV report for CSC-301." },
+  { id: "T5", role: "admin",   text: "Open Escalated tab, handle REQ-2038, check Audit." }
 ];
 
 let state = loadState();
-let currentRole = "student";
-let currentPage = "dashboard";
-let draftAttendance = {}; // { "CSC-301__2026-12-26": { studentId: status } }
-let activeSessionCourse = "CSC-301";
-let activeSessionDate = "2026-12-26";
-let advFiltersOpen = false;
-let recordFilters = { course: "ALL", search: "", status: "ALL", atRiskOnly: false, dateFrom: "", dateTo: "" };
-let recorderState = loadRecorder();
-let timerInterval = null;
+let role = "student";
+let page = "dashboard";
+let drafts = {};         // { "CSC-301__2026-12-28": { id: status } }
+let dirtyKey = null;     // unsaved changes guard
+let markCourse = "CSC-301";
+let markDate = state.meta.today;
+let filterState = { course: "ALL", search: "", pill: "ALL", stuCourse: "ALL", repCourse: "CSC-301", reqTab: "ALL", mask: false, asmCourse: "CSC-301", asmId: "" };
+let pendingTopic = "";
+let rec = loadRec();
+let recTick = null;
 
-function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
 
 function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {}
-  return deepClone(SEED_DATA);
+  try { const r = localStorage.getItem(STORE_KEY); if (r) return JSON.parse(r); } catch (e) {}
+  return clone(SEED_DATA);
 }
-function saveState() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
-}
+function saveState() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} }
 function resetDemoData() {
-  if (!confirm("Reset all prototype attendance records, requests, and audit logs to initial demo data?")) return;
-  state = deepClone(SEED_DATA);
-  draftAttendance = {};
-  saveState();
-  showToast("Demo data restored to initial state.", "success");
-  render();
+  if (!confirm("Reset demo data to defaults?")) return;
+  state = clone(SEED_DATA); drafts = {}; dirtyKey = null; saveState();
+  toast("Demo data reset.", "ok"); render();
 }
 
-function loadRecorder() {
-  try {
-    const raw = localStorage.getItem(RECORDER_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {}
-  return {
-    participant: "P1",
-    expertise: "Moderate",
-    activeTask: null,
-    startedAt: null,
-    results: TEST_TASKS.map(t => ({ id: t.id, seconds: 0, errors: 0, status: "Not Run", note: "" })),
-    sus: 0
-  };
+function loadRec() {
+  try { const r = localStorage.getItem(TEST_KEY); if (r) return JSON.parse(r); } catch (e) {}
+  return { p: "P1", level: "Moderate", active: null, start: null, items: TASKS.map(t => ({ id: t.id, sec: 0, err: 0, st: "Idle", note: "" })), sat: 0 };
 }
-function saveRecorder() {
-  try { localStorage.setItem(RECORDER_KEY, JSON.stringify(recorderState)); } catch (e) {}
-}
+function saveRec() { try { localStorage.setItem(TEST_KEY, JSON.stringify(rec)); } catch (e) {} }
 
-/* ---------- Computation Helpers ---------- */
-function getCourseByCode(code) {
-  return state.courses.find(c => c.code === code);
+/* ---------- Helpers ---------- */
+const getCourse = code => state.courses.find(c => c.code === code);
+const courseSessions = code => state.sessions.filter(s => s.courseCode === code).sort((a,b) => a.date.localeCompare(b.date));
+
+function stuCourseStats(sid, code) {
+  const ss = courseSessions(code);
+  let p = 0, l = 0, a = 0;
+  ss.forEach(s => { const v = s.records[sid]; if (v === "Present") p++; else if (v === "Late") l++; else if (v === "Absent") a++; });
+  const total = ss.length;
+  const pct = total ? Math.round(((p + l) / total) * 1000) / 10 : 100;
+  return { total, p, l, a, pct, risk: pct < state.meta.minAttendanceThreshold };
 }
-function getStudentById(id) {
-  return state.students.find(s => s.id === id);
+function stuOverall(sid) {
+  let t = 0, att = 0;
+  state.courses.forEach(c => { const s = stuCourseStats(sid, c.code); t += s.total; att += s.p + s.l; });
+  return { total: t, att, pct: t ? Math.round((att / t) * 1000) / 10 : 100 };
 }
-function getCourseSessions(code) {
-  return state.sessions.filter(s => s.courseCode === code).sort((a, b) => a.date.localeCompare(b.date));
+function courseAvg(code) {
+  let sum = 0, risk = 0;
+  state.students.forEach(st => { const s = stuCourseStats(st.id, code); sum += s.pct; if (s.risk) risk++; });
+  return { avg: Math.round((sum / state.students.length) * 10) / 10, risk };
 }
-function computeStudentCourseStats(studentId, courseCode) {
-  const sessions = getCourseSessions(courseCode);
-  let present = 0, late = 0, absent = 0;
-  sessions.forEach(ses => {
-    const st = ses.records[studentId];
-    if (st === "Present") present++;
-    else if (st === "Late") late++;
-    else if (st === "Absent") absent++;
-  });
-  const total = sessions.length;
-  // Policy: Late counts as 0.75? Or standard present-weighted (Late = attended with warning). Clear rule: Present + Late = attended.
-  const attended = present + late;
-  const pct = total ? Math.round((attended / total) * 1000) / 10 : 100;
-  return { total, present, late, absent, attended, pct, atRisk: pct < state.meta.minAttendanceThreshold };
+function pendingCount(r) {
+  if (r === "teacher") return state.correctionRequests.filter(x => x.status === "Pending" && ["CSC-301","CSC-214"].includes(x.courseCode)).length;
+  if (r === "admin") return state.correctionRequests.filter(x => x.status === "Escalated").length;
+  return state.correctionRequests.filter(x => x.studentId === state.users.student.id && x.status === "Pending").length;
 }
-function computeOverallStudentStats(studentId) {
-  let total = 0, present = 0, late = 0, absent = 0;
-  state.courses.forEach(c => {
-    const st = computeStudentCourseStats(studentId, c.code);
-    total += st.total; present += st.present; late += st.late; absent += st.absent;
-  });
-  const pct = total ? Math.round(((present + late) / total) * 1000) / 10 : 100;
-  return { total, present, late, absent, pct };
-}
-function computeCourseAverage(courseCode) {
-  let sum = 0;
-  let atRiskCount = 0;
-  state.students.forEach(st => {
-    const s = computeStudentCourseStats(st.id, courseCode);
-    sum += s.pct;
-    if (s.atRisk) atRiskCount++;
-  });
-  const avg = state.students.length ? Math.round((sum / state.students.length) * 10) / 10 : 0;
-  return { avg, atRiskCount };
-}
-function countPendingForRole(role) {
-  if (role === "teacher") return state.correctionRequests.filter(r => r.status === "Pending" && ["CSC-301", "CSC-214"].includes(r.courseCode)).length;
-  if (role === "admin") return state.correctionRequests.filter(r => r.status === "Escalated").length;
-  if (role === "student") return state.correctionRequests.filter(r => r.studentId === state.users.student.id && r.status === "Pending").length;
-  return 0;
-}
-function addAudit(action, target, details) {
-  const u = state.users[currentRole];
-  const now = new Date();
-  const stamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")} ${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
-  state.auditLogs.unshift({
-    id: `LOG-${902 + state.auditLogs.length}`,
-    timestamp: stamp,
-    actor: `${u.name} (${u.roleLabel})`,
-    action,
-    target,
-    details
-  });
+function logAudit(action, target, details) {
+  const d = new Date();
+  const ts = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
+  state.auditLogs.unshift({ id: `LOG-${903 + state.auditLogs.length}`, timestamp: ts, actor: state.users[role].name, action, target, details });
   saveState();
 }
-
-function escapeHtml(str) {
-  return String(str ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-}
-
-function statusBadge(status) {
-  const map = {
-    Present: '<span class="badge badge-present">● Present</span>',
-    Absent: '<span class="badge badge-absent">✕ Absent</span>',
-    Late: '<span class="badge badge-late">◷ Late</span>',
-    Pending: '<span class="badge badge-pending">◷ Pending</span>',
-    Approved: '<span class="badge badge-approved">✓ Approved</span>',
-    Rejected: '<span class="badge badge-rejected">✕ Rejected</span>',
-    Escalated: '<span class="badge badge-escalated">↑ Escalated</span>'
+function badge(st) {
+  const m = {
+    Present: ["b-good", "● Present"], Absent: ["b-risk", "✕ Absent"], Late: ["b-warn", "◷ Late"],
+    Pending: ["b-warn", "◷ Pending"], Approved: ["b-good", "✓ Approved"], Rejected: ["b-risk", "✕ Rejected"],
+    Escalated: ["b-info", "↑ Escalated"], Published: ["b-good", "✓ Published"], Draft: ["b-warn", "✎ Draft"]
   };
-  return map[status] || `<span class="badge badge-neutral">${escapeHtml(status)}</span>`;
+  const [cls, txt] = m[st] || ["b-muted", st];
+  return `<span class="badge ${cls}">${esc(txt)}</span>`;
 }
 
-/* ---------- Navigation Config ---------- */
-const NAV_CONFIG = {
+/* ---------- Navigation ---------- */
+const NAV = {
   student: [
-    { id: "dashboard", label: "Dashboard", icon: "⌂" },
-    { id: "history", label: "My Attendance History", icon: "☰" },
-    { id: "requests", label: "Correction Requests", icon: "✉", badge: true },
-    { id: "help", label: "Policy & Help", icon: "?" }
+    { id: "dashboard", label: "Home", short: "Home", ic: "⌂" },
+    { id: "history",   label: "Attendance", short: "History", ic: "☰" },
+    { id: "results",   label: "Results", short: "Results", ic: "★" },
+    { id: "requests",  label: "Requests", short: "Disputes", ic: "✉", badge: true }
   ],
   teacher: [
-    { id: "dashboard", label: "Dashboard", icon: "⌂" },
-    { id: "mark", label: "Mark Attendance", icon: "✓" },
-    { id: "records", label: "Search & Filter", icon: "⌕" },
-    { id: "requests", label: "Review Requests", icon: "✉", badge: true },
-    { id: "reports", label: "Reports & Export", icon: "▤" }
+    { id: "dashboard", label: "Home", short: "Home", ic: "⌂" },
+    { id: "mark",      label: "Mark Sheet", short: "Mark", ic: "✓" },
+    { id: "records",   label: "Students", short: "Filter", ic: "⌕" },
+    { id: "results",   label: "Results", short: "Results", ic: "★" },
+    { id: "requests",  label: "Requests", short: "Queue", ic: "✉", badge: true },
+    { id: "reports",   label: "Reports", short: "Reports", ic: "▤" }
   ],
   admin: [
-    { id: "dashboard", label: "Overview", icon: "⌂" },
-    { id: "requests", label: "All Correction Requests", icon: "✉", badge: true },
-    { id: "records", label: "Institution Records", icon: "⌕" },
-    { id: "reports", label: "Reports & Export", icon: "▤" },
-    { id: "audit", label: "Audit Trail Log", icon: "⛨" },
-    { id: "settings", label: "Policies & Access", icon: "⚙" }
+    { id: "dashboard", label: "Overview", short: "Home", ic: "⌂" },
+    { id: "requests",  label: "Queue", short: "Queue", ic: "✉", badge: true },
+    { id: "records",   label: "Records", short: "Records", ic: "⌕" },
+    { id: "results",   label: "Results", short: "Results", ic: "★" },
+    { id: "reports",   label: "Reports", short: "Reports", ic: "▤" },
+    { id: "audit",     label: "Audit Log", short: "Audit", ic: "⛨" }
   ]
 };
 
-const PAGE_TITLES = {
-  student: {
-    dashboard: ["Student Dashboard", "Your private attendance overview — Fall 2026"],
-    history: ["My Attendance History", "View session-by-session status across enrolled courses"],
-    requests: ["Attendance Correction Requests", "Submit and track correction requests for marked sessions"],
-    help: ["Attendance Policy & Quick Guide", "Eligibility threshold, edit locks, and privacy guarantees"]
-  },
-  teacher: {
-    dashboard: ["Teacher Dashboard", "Assigned courses: CSC-301 & CSC-214"],
-    mark: ["Mark & Update Attendance", "Record today's lecture or update unlocked sessions (<48h)"],
-    records: ["Search & Filter Records", "Locate students, filter by status, and identify <75% risk"],
-    requests: ["Review Correction Requests", "Approve, reject, or escalate student attendance disputes"],
-    reports: ["Attendance Reports & Export", "Generate summaries and download CSV reports"]
-  },
-  admin: {
-    dashboard: ["Administrator Overview", "Department-wide attendance health & compliance monitor"],
-    requests: ["Manage Correction Requests", "Review escalated overrides and monitor all department requests"],
-    records: ["Institution Attendance Records", "Search & filter across all courses and students"],
-    reports: ["Department Reports & Export", "Aggregate reporting with optional privacy masking"],
-    audit: ["Audit Trail Log", "Immutable record of attendance edits, overrides, and approvals"],
-    settings: ["Policies & Access Control", "Configure eligibility threshold, lock window, and role permissions"]
-  }
+const TITLES = {
+  dashboard: { student: "Dashboard", teacher: "Dashboard", admin: "Overview" },
+  history:   { student: "Attendance History" },
+  mark:      { teacher: "Mark Attendance" },
+  records:   { teacher: "Search & Filter", admin: "All Records" },
+  results:   { student: "My Results", teacher: "Upload Results", admin: "Results Status" },
+  requests:  { student: "Correction Requests", teacher: "Review Requests", admin: "Correction Queue" },
+  reports:   { teacher: "Reports & Export", admin: "Reports & Export" },
+  audit:     { admin: "Audit Trail" }
 };
 
-/* ---------- Core Rendering ---------- */
-function switchRole(role) {
-  currentRole = role;
-  currentPage = "dashboard";
-  document.querySelectorAll(".role-btn").forEach(b => b.classList.toggle("active", b.dataset.role === role));
-  closeSidebar();
-  render();
-}
-function navigate(page) {
-  currentPage = page;
-  closeSidebar();
-  render();
-  window.scrollTo({ top: 0, behavior: "instant" });
-}
-function toggleSidebar() {
-  document.getElementById("sidebar").classList.toggle("open");
-  document.getElementById("sidebarOverlay").classList.toggle("open");
-}
-function closeSidebar() {
-  document.getElementById("sidebar").classList.remove("open");
-  document.getElementById("sidebarOverlay").classList.remove("open");
-}
-
-function render() {
-  const user = state.users[currentRole];
-  const pendingCount = countPendingForRole(currentRole);
-
-  // Sidebar nav
-  const navEl = document.getElementById("navList");
-  navEl.innerHTML = NAV_CONFIG[currentRole].map(item => `
-    <li class="nav-item">
-      <button type="button" class="${currentPage === item.id ? "active" : ""}" onclick="navigate('${item.id}')">
-        <span class="nav-icon" aria-hidden="true">${item.icon}</span>
-        <span>${item.label}</span>
-        ${item.badge && pendingCount > 0 ? `<span class="nav-badge">${pendingCount}</span>` : ""}
-      </button>
-    </li>
-  `).join("");
-
-  // Sidebar user card
-  document.getElementById("sidebarUser").innerHTML = `
-    <div class="avatar" aria-hidden="true">${user.initials}</div>
-    <div class="user-meta">
-      <strong>${escapeHtml(user.name)}</strong>
-      <span>${escapeHtml(user.roleLabel)} • ${escapeHtml(user.id)}</span>
-    </div>
-  `;
-
-  // Header
-  const [title, sub] = (PAGE_TITLES[currentRole][currentPage] || ["Attendance Portal", ""]);
-  document.getElementById("pageTitle").textContent = title;
-  document.getElementById("pageSubtitle").textContent = sub;
-  const privPill = document.getElementById("privacyPill");
-  privPill.textContent = currentRole === "student"
-    ? "🔒 Private View: Only Your Records"
-    : currentRole === "teacher"
-      ? "⛨ Scoped: Assigned Courses"
-      : "⛨ Admin Audit Active";
-
-  // Content route
-  const c = document.getElementById("mainContent");
-  if (currentRole === "student") {
-    if (currentPage === "dashboard") c.innerHTML = renderStudentDashboard();
-    else if (currentPage === "history") c.innerHTML = renderStudentHistory();
-    else if (currentPage === "requests") c.innerHTML = renderStudentRequests();
-    else if (currentPage === "help") c.innerHTML = renderHelpPage();
-  } else if (currentRole === "teacher") {
-    if (currentPage === "dashboard") c.innerHTML = renderTeacherDashboard();
-    else if (currentPage === "mark") c.innerHTML = renderMarkAttendance();
-    else if (currentPage === "records") c.innerHTML = renderRecordsPage(true);
-    else if (currentPage === "requests") c.innerHTML = renderReviewRequests("teacher");
-    else if (currentPage === "reports") c.innerHTML = renderReportsPage("teacher");
-  } else if (currentRole === "admin") {
-    if (currentPage === "dashboard") c.innerHTML = renderAdminDashboard();
-    else if (currentPage === "requests") c.innerHTML = renderReviewRequests("admin");
-    else if (currentPage === "records") c.innerHTML = renderRecordsPage(false);
-    else if (currentPage === "reports") c.innerHTML = renderReportsPage("admin");
-    else if (currentPage === "audit") c.innerHTML = renderAuditPage();
-    else if (currentPage === "settings") c.innerHTML = renderSettingsPage();
+function guardDirty(cb) {
+  if (dirtyKey) {
+    if (!confirm("You have unsaved attendance changes. Discard them?")) return;
+    delete drafts[dirtyKey];
+    dirtyKey = null;
   }
-
-  renderRecorder();
+  cb();
+}
+function switchRole(r) {
+  guardDirty(() => {
+    role = r; page = "dashboard";
+    document.querySelectorAll(".role-btn").forEach(b => b.classList.toggle("active", b.dataset.role === r));
+    render();
+  });
+}
+function go(p) {
+  guardDirty(() => { page = p; render(); window.scrollTo({ top: 0, behavior: "instant" }); });
 }
 
-/* ---------- STUDENT VIEWS ---------- */
-function renderStudentDashboard() {
+/* ---------- Render Shell ---------- */
+function render() {
+  const u = state.users[role];
+  const cnt = pendingCount(role);
+
+  document.getElementById("navList").innerHTML = NAV[role].map(n => `
+    <li><button type="button" class="${page===n.id?"active":""}" onclick="go('${n.id}')">
+      <span class="nav-icon">${n.ic}</span><span>${n.label}</span>
+      ${n.badge && cnt ? `<span class="nav-badge">${cnt}</span>` : ""}
+    </button></li>`).join("");
+
+  // Mobile bottom nav (keep ≤5 primary tabs cleanly)
+  const bItems = role === "teacher"
+    ? NAV.teacher.filter(x => ["dashboard","mark","records","results","requests"].includes(x.id))
+    : role === "admin"
+      ? NAV.admin.filter(x => ["dashboard","requests","records","results","audit"].includes(x.id))
+      : NAV.student;
+  document.getElementById("bottomNav").innerHTML = bItems.map(n => `
+    <button type="button" class="${page===n.id?"active":""}" onclick="go('${n.id}')">
+      <span class="bn-ic">${n.ic}</span><span>${n.short}</span>
+      ${n.badge && cnt ? `<span class="bn-dot">${cnt}</span>` : ""}
+    </button>`).join("");
+
+  document.getElementById("sidebarUser").innerHTML = `
+    <div class="avatar">${u.initials}</div>
+    <div class="user-meta"><strong>${esc(u.name)}</strong><span>${u.roleLabel} • ${u.id}</span></div>`;
+
+  document.getElementById("pageTitle").textContent = TITLES[page]?.[role] || "AttendEase";
+  document.getElementById("scopeChip").textContent = role === "student" ? "🔒 Private" : role === "teacher" ? "⛨ My Courses" : "⛨ Admin Audit";
+
+  const el = document.getElementById("mainContent");
+  if (role === "student") {
+    if (page === "dashboard") el.innerHTML = viewStudentDash();
+    else if (page === "history") el.innerHTML = viewStudentHistory();
+    else if (page === "results") el.innerHTML = viewStudentResults();
+    else if (page === "requests") el.innerHTML = viewStudentRequests();
+  } else if (role === "teacher") {
+    if (page === "dashboard") el.innerHTML = viewTeacherDash();
+    else if (page === "mark") el.innerHTML = viewMarkSheet();
+    else if (page === "records") el.innerHTML = viewRecords(true);
+    else if (page === "results") el.innerHTML = viewTeacherResults();
+    else if (page === "requests") el.innerHTML = viewReviewQueue("teacher");
+    else if (page === "reports") el.innerHTML = viewReports("teacher");
+  } else {
+    if (page === "dashboard") el.innerHTML = viewAdminDash();
+    else if (page === "requests") el.innerHTML = viewReviewQueue("admin");
+    else if (page === "records") el.innerHTML = viewRecords(false);
+    else if (page === "results") el.innerHTML = viewAdminResults();
+    else if (page === "reports") el.innerHTML = viewReports("admin");
+    else if (page === "audit") el.innerHTML = viewAudit();
+  }
+  renderRec();
+}
+
+/* ---------- STUDENT ---------- */
+function viewStudentDash() {
   const sid = state.users.student.id;
-  const overall = computeOverallStudentStats(sid);
-  const courseStats = state.courses.map(c => ({ course: c, ...computeStudentCourseStats(sid, c.code) }));
-  const atRiskCourses = courseStats.filter(cs => cs.atRisk);
-  const myPending = state.correctionRequests.filter(r => r.studentId === sid && r.status === "Pending").length;
+  const ov = stuOverall(sid);
+  const stats = state.courses.map(c => ({ c, ...stuCourseStats(sid, c.code) }));
+  const risks = stats.filter(x => x.risk);
+  const pend = pendingCount("student");
 
   return `
-    ${atRiskCourses.length > 0 ? `
-      <div class="banner banner-danger" role="alert">
-        <div><strong>⚠ Low Attendance Warning:</strong> You are below the ${state.meta.minAttendanceThreshold}% eligibility threshold in
-        <strong>${atRiskCourses.map(a => `${a.course.code} (${a.pct}%)`).join(", ")}</strong>.
-        Please attend upcoming classes or submit a correction request if a session was marked incorrectly.</div>
-      </div>
-    ` : ""}
+    ${risks.length ? `
+      <div class="alert-strip" role="alert">
+        <span><strong>⚠ Below 75%:</strong> ${risks.map(r => `${r.c.code} (${r.pct}%)`).join(", ")}</span>
+        <button class="btn btn-danger btn-sm" onclick="go('history')">View &amp; Dispute</button>
+      </div>` : ""}
 
     <div class="kpi-grid">
-      <div class="kpi-card ${overall.pct < 75 ? "alert" : "good"}">
-        <div class="kpi-label">Overall Attendance</div>
-        <div class="kpi-value tabular">${overall.pct}%</div>
-        <div class="kpi-foot">${overall.present + overall.late} of ${overall.total} classes attended</div>
-      </div>
-      <div class="kpi-card info">
-        <div class="kpi-label">Enrolled Courses</div>
-        <div class="kpi-value tabular">${state.courses.length}</div>
-        <div class="kpi-foot">Fall 2026 • Section A</div>
-      </div>
-      <div class="kpi-card ${atRiskCourses.length ? "alert" : "good"}">
-        <div class="kpi-label">Courses Below ${state.meta.minAttendanceThreshold}%</div>
-        <div class="kpi-value tabular">${atRiskCourses.length}</div>
-        <div class="kpi-foot">${atRiskCourses.length ? "Action needed before finals" : "All courses eligible"}</div>
-      </div>
-      <div class="kpi-card warn">
-        <div class="kpi-label">Pending Requests</div>
-        <div class="kpi-value tabular">${myPending}</div>
-        <div class="kpi-foot">Awaiting teacher review</div>
-      </div>
+      <div class="kpi ${ov.pct < 75 ? "risk" : "good"}"><div class="kpi-lbl">Overall</div><div class="kpi-val tabular">${ov.pct}%</div><div class="kpi-sub">${ov.att}/${ov.total} classes</div></div>
+      <div class="kpi"><div class="kpi-lbl">Courses</div><div class="kpi-val tabular">${state.courses.length}</div><div class="kpi-sub">Fall 2026</div></div>
+      <div class="kpi ${risks.length ? "risk" : "good"}"><div class="kpi-lbl">At Risk</div><div class="kpi-val tabular">${risks.length}</div><div class="kpi-sub">&lt;${state.meta.minAttendanceThreshold}% limit</div></div>
+      <div class="kpi ${pend ? "warn" : ""}"><div class="kpi-lbl">Disputes</div><div class="kpi-val tabular">${pend}</div><div class="kpi-sub">Pending review</div></div>
     </div>
 
     <div class="grid-2">
       <div class="card mb-0">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Course-wise Attendance Status</h2>
-            <p class="card-desc">Minimum ${state.meta.minAttendanceThreshold}% required for final examination eligibility.</p>
-          </div>
-          <button class="btn btn-secondary btn-sm" onclick="navigate('history')">View Details</button>
+        <div class="card-head">
+          <h2 class="card-title">Courses</h2>
+          <button class="btn btn-secondary btn-sm" onclick="go('history')">History</button>
         </div>
         <div class="card-body">
-          ${courseStats.map(cs => {
-            const cls = cs.pct < 75 ? "risk" : cs.pct < 82 ? "warn" : "good";
+          ${stats.map(s => {
+            const cls = s.pct < 75 ? "risk" : s.pct < 82 ? "warn" : "good";
             return `
-              <div class="course-bar-row">
-                <div class="course-bar-name">
-                  <strong>${cs.course.code}</strong>
-                  <div class="text-subtle" style="font-size:11.5px">${escapeHtml(cs.course.name)}</div>
+              <div class="course-row">
+                <div class="course-name"><strong>${s.c.code}</strong><span>${esc(s.c.name)}</span></div>
+                <div class="track-wrap">
+                  <div class="track"><div class="fill ${cls}" style="width:${s.pct}%"></div></div>
+                  <div class="text-subtle" style="font-size:11px;margin-top:2px">P:${s.p} L:${s.l} A:${s.a}</div>
                 </div>
-                <div>
-                  <div class="progress-track" role="progressbar" aria-valuenow="${cs.pct}" aria-valuemin="0" aria-valuemax="100">
-                    <div class="progress-fill ${cls}" style="width:${cs.pct}%"></div>
-                  </div>
-                  <div class="text-subtle" style="font-size:11px;margin-top:3px">
-                    P: ${cs.present} • L: ${cs.late} • A: ${cs.absent} (${cs.total} classes)
-                  </div>
-                </div>
-                <div class="text-right tabular">
-                  <strong class="${cs.atRisk ? "text-danger" : ""}">${cs.pct}%</strong>
-                  <div style="font-size:10.5px">${cs.atRisk ? '<span class="text-danger">At Risk</span>' : '<span class="text-success">Eligible</span>'}</div>
-                </div>
-              </div>
-            `;
+                <div class="pct-col tabular ${s.risk?"text-danger":""}">${s.pct}%<small class="${s.risk?"text-danger":"text-good"}">${s.risk?"At Risk":"OK"}</small></div>
+              </div>`;
           }).join("")}
         </div>
       </div>
 
       <div class="card mb-0">
-        <div class="card-header">
-          <h2 class="card-title">Attendance % Comparison</h2>
+        <div class="card-head">
+          <h2 class="card-title">Quick Compare</h2>
+          <button class="btn btn-ghost btn-sm" onclick="go('results')">Results →</button>
         </div>
         <div class="card-body">
           <div class="bar-chart">
-            ${courseStats.map(cs => {
-              const color = cs.pct < 75 ? "#b91c1c" : cs.pct < 82 ? "#b45309" : "#0f766e";
-              return `
-                <div class="bar-col">
-                  <div class="bar-val tabular">${cs.pct}%</div>
-                  <div class="bar-rect" style="height:${Math.max(cs.pct, 8)}%;background:${color}"></div>
-                  <div class="bar-lbl">${cs.course.code}</div>
-                </div>
-              `;
+            ${stats.map(s => {
+              const col = s.pct < 75 ? "#b91c1c" : s.pct < 82 ? "#b45309" : "#0f766e";
+              return `<div class="bar-col"><span class="bar-val tabular">${s.pct}%</span><div class="bar-rect" style="height:${Math.max(s.pct,10)}%;background:${col}"></div><span class="bar-lbl">${s.c.code}</span></div>`;
             }).join("")}
           </div>
-          <p class="form-hint mt-3">Note: Privacy rule enforces read-only access to your own records only. Direct edits are disabled; use <strong>Correction Requests</strong> for discrepancies.</p>
-          <button class="btn btn-primary btn-sm mt-2" onclick="navigate('requests')">Submit Correction Request</button>
         </div>
       </div>
-    </div>
-  `;
+    </div>`;
 }
 
-function renderStudentHistory() {
+function viewStudentHistory() {
   const sid = state.users.student.id;
-  const selCourse = recordFilters.studentCourse || "ALL";
+  const sel = filterState.stuCourse;
   const rows = [];
-  state.sessions.forEach(ses => {
-    if (selCourse !== "ALL" && ses.courseCode !== selCourse) return;
-    if (ses.records[sid]) {
-      rows.push({
-        date: ses.date,
-        courseCode: ses.courseCode,
-        topic: ses.topic,
-        status: ses.records[sid],
-        markedBy: ses.markedBy
-      });
-    }
+  state.sessions.forEach(s => {
+    if (sel !== "ALL" && s.courseCode !== sel) return;
+    if (s.records[sid]) rows.push({ code: s.courseCode, date: s.date, topic: s.topic, st: s.records[sid], locked: s.locked });
   });
-  rows.sort((a, b) => b.date.localeCompare(a.date));
+  rows.sort((a,b) => b.date.localeCompare(a.date));
 
   return `
+    <div class="pill-row">
+      <button class="pill ${sel==="ALL"?"active":""}" onclick="filterState.stuCourse='ALL';render()">All</button>
+      ${state.courses.map(c => `<button class="pill ${sel===c.code?"active":""}" onclick="filterState.stuCourse='${c.code}';render()">${c.code}</button>`).join("")}
+    </div>
     <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Session-by-Session History (${escapeHtml(state.users.student.id)})</h2>
-          <p class="card-desc">Read-only verified record. Showing ${rows.length} sessions.</p>
-        </div>
-        <div class="flex gap-2 items-center">
-          <select class="form-control" style="width:auto" aria-label="Filter by course" onchange="recordFilters.studentCourse=this.value; render();">
-            <option value="ALL" ${selCourse==="ALL"?"selected":""}>All Courses</option>
-            ${state.courses.map(c => `<option value="${c.code}" ${selCourse===c.code?"selected":""}>${c.code} — ${escapeHtml(c.name.slice(0,22))}...</option>`).join("")}
-          </select>
-        </div>
-      </div>
+      <div class="card-head"><h2 class="card-title">Sessions (${rows.length})</h2></div>
       <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Date</th><th>Course</th><th>Lecture Topic</th><th>Status</th><th>Marked By</th></tr>
-          </thead>
+        <table class="rtable">
+          <thead><tr><th>Date</th><th>Course</th><th>Topic</th><th>Status</th><th>Action</th></tr></thead>
           <tbody>
-            ${rows.map(r => `
-              <tr class="${r.status === "Absent" ? "row-risk" : ""}">
-                <td class="tabular">${r.date}</td>
-                <td><strong>${r.courseCode}</strong></td>
-                <td>${escapeHtml(r.topic)}</td>
-                <td><span class="status-dot ${r.status==="Present"?"dot-p":r.status==="Absent"?"dot-a":"dot-l"}"></span>${r.status}</td>
-                <td class="text-muted">${escapeHtml(r.markedBy)}</td>
-              </tr>
-            `).join("")}
+            ${rows.map(r => {
+              const existing = state.correctionRequests.find(q => q.studentId===sid && q.courseCode===r.code && q.date===r.date);
+              return `
+                <tr class="${r.st==="Absent"?"row-risk":""}">
+                  <td data-label="Date" class="tabular">${r.date}</td>
+                  <td data-label="Course"><strong>${r.code}</strong></td>
+                  <td data-label="Topic">${esc(r.topic)}</td>
+                  <td data-label="Status">${badge(r.st)}</td>
+                  <td data-label="Action">${
+                    existing ? badge(existing.status)
+                    : r.st === "Absent" || r.st === "Late"
+                      ? `<button class="btn btn-secondary btn-sm" onclick="openDisputeModal('${r.code}','${r.date}','${r.st}',${r.locked})">Dispute</button>`
+                      : `<span class="text-subtle">—</span>`
+                  }</td>
+                </tr>`;
+            }).join("")}
           </tbody>
         </table>
       </div>
-    </div>
-    <p class="form-hint">Spot an error? Go to <strong>Correction Requests</strong> in the left menu to submit a dispute with supporting proof.</p>
-  `;
+    </div>`;
 }
 
-function renderStudentRequests() {
-  const sid = state.users.student.id;
-  const mine = state.correctionRequests.filter(r => r.studentId === sid);
-
-  return `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Submit Attendance Correction Request</h2>
-          <p class="card-desc">Enter the course code, session date, and reason. Teachers review within 2 working days.</p>
-        </div>
-      </div>
-      <div class="card-body">
-        <form id="studentReqForm" onsubmit="submitCorrectionRequest(event)">
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="reqCourse">Course Code *</label>
-              <input id="reqCourse" class="form-control" placeholder="e.g., CSC-301" required>
-              <span class="form-hint">Enter the exact course code (CSC-301, CSC-214, CSC-308, CSC-312).</span>
-            </div>
-            <div class="form-group">
-              <label for="reqDate">Session Date *</label>
-              <input id="reqDate" type="date" class="form-control" required>
-            </div>
-            <div class="form-group">
-              <label for="reqTarget">Requested Status *</label>
-              <select id="reqTarget" class="form-control">
-                <option value="Present">Present</option>
-                <option value="Late">Late</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="reqProof">Supporting Proof (File Name)</label>
-              <input id="reqProof" class="form-control" placeholder="e.g., medical_slip.pdf (optional)">
-            </div>
-            <div class="form-group full">
-              <label for="reqReason">Reason for Correction *</label>
-              <textarea id="reqReason" class="form-control" placeholder="Explain briefly why this session should be reviewed..." required></textarea>
-            </div>
-          </div>
-          <button type="submit" class="btn btn-primary">Submit Correction Request</button>
-        </form>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">My Request History (${mine.length})</h2>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>ID</th><th>Course & Date</th><th>Change</th><th>Reason</th><th>Status</th><th>Reviewer Note</th></tr>
-          </thead>
-          <tbody>
-            ${mine.length === 0 ? `<tr><td colspan="6" class="empty-state"><strong>No requests yet</strong>Use the form above to submit one.</td></tr>` :
-              mine.map(r => `
-                <tr>
-                  <td class="tabular"><strong>${r.id}</strong></td>
-                  <td><strong>${r.courseCode}</strong><div class="text-subtle tabular" style="font-size:11.5px">${r.date}</div></td>
-                  <td>${r.currentStatus} → <strong>${r.requestedStatus}</strong></td>
-                  <td style="max-width:240px">${escapeHtml(r.reason)}${r.evidence ? `<div class="form-hint">📎 ${escapeHtml(r.evidence)}</div>`:""}</td>
-                  <td>${statusBadge(r.status)}</td>
-                  <td class="text-muted" style="max-width:190px">${escapeHtml(r.reviewerNote || "—")}</td>
-                </tr>
-              `).join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  `;
+function openDisputeModal(code, date, curStatus, locked) {
+  openModal(
+    `Dispute ${code} • ${date}`,
+    `${locked ? `<div class="alert-strip warn"><span>Locked session (&gt;48h) — auto-escalates to Admin.</span></div>` : ""}
+     <div class="form-group">
+       <label>Change From → To</label>
+       <div class="flex gap-2 items-center">
+         ${badge(curStatus)} <span>→</span>
+         <select id="dpTarget" class="input" style="width:auto">
+           <option value="Present">Present</option>
+           ${curStatus==="Absent" ? `<option value="Late">Late</option>` : ""}
+         </select>
+       </div>
+     </div>
+     <div class="form-group">
+       <label for="dpProof">Proof file name (optional)</label>
+       <input id="dpProof" class="input" placeholder="e.g., medical_slip.pdf">
+     </div>
+     <div class="form-group mb-0">
+       <label for="dpReason">Reason *</label>
+       <textarea id="dpReason" class="input" placeholder="Brief reason..."></textarea>
+     </div>`,
+    `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+     <button class="btn btn-primary" onclick="submitDispute('${code}','${date}','${curStatus}',${locked})">Submit</button>`
+  );
 }
 
-function submitCorrectionRequest(e) {
-  e.preventDefault();
-  const code = document.getElementById("reqCourse").value.trim().toUpperCase();
-  const date = document.getElementById("reqDate").value;
-  const target = document.getElementById("reqTarget").value;
-  const proof = document.getElementById("reqProof").value.trim();
-  const reason = document.getElementById("reqReason").value.trim();
-
-  if (!getCourseByCode(code)) {
-    showToast(`Unknown course code "${code}". Valid: CSC-301, CSC-214, CSC-308, CSC-312.`, "error");
-    return;
-  }
-  const ses = state.sessions.find(s => s.courseCode === code && s.date === date);
-  const currentSt = ses ? (ses.records[state.users.student.id] || "Absent") : "Unknown";
-  if (!ses) {
-    showToast(`No recorded lecture found for ${code} on ${date}. Check your Attendance History.`, "error");
-    return;
-  }
-  if (currentSt === target) {
-    showToast(`You are already marked ${target} for ${code} on ${date}.`, "warn");
-    return;
-  }
-
-  const newReq = {
+function submitDispute(code, date, curStatus, locked) {
+  const reason = document.getElementById("dpReason").value.trim();
+  if (!reason) { toast("Enter a short reason.", "warn"); return; }
+  const target = document.getElementById("dpTarget").value;
+  const proof = document.getElementById("dpProof").value.trim();
+  const req = {
     id: `REQ-${2044 + state.correctionRequests.length}`,
     studentId: state.users.student.id,
     studentName: state.users.student.name,
-    courseCode: code,
-    date,
-    currentStatus: currentSt,
-    requestedStatus: target,
-    reason,
-    evidence: proof,
-    submittedAt: `${state.meta.today} 18:00`,
-    status: ses.locked ? "Escalated" : "Pending",
-    escalated: ses.locked,
-    reviewerNote: ses.locked ? "Auto-escalated: session is older than 48h edit lock." : "",
-    reviewedBy: ""
+    courseCode: code, date, currentStatus: curStatus, requestedStatus: target,
+    reason, evidence: proof, submittedAt: state.meta.today,
+    status: locked ? "Escalated" : "Pending",
+    reviewerNote: locked ? "Auto-escalated (>48h lock)." : "", reviewedBy: ""
   };
-  state.correctionRequests.unshift(newReq);
-  addAudit("SUBMITTED_REQUEST", `${newReq.id} • ${code} (${date})`, `Student requested ${currentSt} → ${target}.`);
-  saveState();
-  showToast(ses.locked ? "Request submitted & auto-escalated to Admin (locked session)." : "Correction request submitted for teacher review.", "success");
+  state.correctionRequests.unshift(req);
+  logAudit("SUBMITTED_REQUEST", `${req.id} • ${code}`, `${curStatus} -> ${target} (${date}).`);
+  saveState(); closeModal();
+  toast(locked ? "Submitted & escalated to Admin." : "Dispute sent to teacher.", "ok");
   render();
 }
 
-/* ---------- TEACHER VIEWS ---------- */
-function renderTeacherDashboard() {
-  const myCourses = ["CSC-301", "CSC-214"];
-  const pending = countPendingForRole("teacher");
-  const c1 = computeCourseAverage("CSC-301");
-  const c2 = computeCourseAverage("CSC-214");
-  const totalRisk = c1.atRiskCount + c2.atRiskCount;
+function viewStudentResults() {
+  const sid = state.users.student.id;
+  const published = state.assessments.filter(a => a.status === "Published");
+  const totalGot = published.reduce((s, a) => s + (Number(a.marks[sid]) || 0), 0);
+  const totalMax = published.reduce((s, a) => s + a.maxMarks, 0);
+  const avgPct = totalMax ? Math.round((totalGot / totalMax) * 1000) / 10 : 0;
 
   return `
+    <div class="alert-strip info"><span><strong>Course Results</strong> — Added from v1 user feedback (private view).</span></div>
     <div class="kpi-grid">
-      <div class="kpi-card info">
-        <div class="kpi-label">Assigned Courses</div>
-        <div class="kpi-value tabular">2</div>
-        <div class="kpi-foot">CSC-301 (A) • CSC-214 (B)</div>
+      <div class="kpi good"><div class="kpi-lbl">Published Items</div><div class="kpi-val tabular">${published.length}</div><div class="kpi-sub">Across 4 courses</div></div>
+      <div class="kpi"><div class="kpi-lbl">Weighted Score</div><div class="kpi-val tabular">${avgPct}%</div><div class="kpi-sub">${totalGot}/${totalMax} marks</div></div>
+      <div class="kpi"><div class="kpi-lbl">Draft Pending</div><div class="kpi-val tabular">${state.assessments.filter(a=>a.status==="Draft").length}</div><div class="kpi-sub">Hidden until published</div></div>
+      <div class="kpi"><div class="kpi-lbl">Privacy</div><div class="kpi-val" style="font-size:18px;padding-top:4px">Own Only</div><div class="kpi-sub">No peer marks</div></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2 class="card-title">Published Marks</h2></div>
+      <div class="table-wrap">
+        <table class="rtable">
+          <thead><tr><th>Course</th><th>Assessment</th><th>Type</th><th>Score</th><th>%</th></tr></thead>
+          <tbody>
+            ${published.map(a => {
+              const sc = Number(a.marks[sid]) || 0;
+              const pct = Math.round((sc / a.maxMarks) * 1000) / 10;
+              return `
+                <tr>
+                  <td data-label="Course"><strong>${a.courseCode}</strong></td>
+                  <td data-label="Assessment">${esc(a.title)}</td>
+                  <td data-label="Type"><span class="badge b-muted">${a.type}</span></td>
+                  <td data-label="Score" class="tabular"><strong>${sc}</strong> / ${a.maxMarks}</td>
+                  <td data-label="%" class="tabular">${pct}%</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
       </div>
-      <div class="kpi-card good">
-        <div class="kpi-label">CSC-301 Avg Attendance</div>
-        <div class="kpi-value tabular">${c1.avg}%</div>
-        <div class="kpi-foot">${state.students.length} enrolled students</div>
+    </div>`;
+}
+
+function viewStudentRequests() {
+  const mine = state.correctionRequests.filter(r => r.studentId === state.users.student.id);
+  return `
+    <div class="alert-strip info">
+      <span>Fastest way: tap <strong>Dispute</strong> beside any Absent class in History.</span>
+      <button class="btn btn-primary btn-sm" onclick="go('history')">Open History</button>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2 class="card-title">My Requests (${mine.length})</h2></div>
+      <div class="table-wrap">
+        <table class="rtable">
+          <thead><tr><th>ID</th><th>Session</th><th>Change</th><th>Status</th><th>Note</th></tr></thead>
+          <tbody>
+            ${mine.map(r => `
+              <tr>
+                <td data-label="ID" class="tabular"><strong>${r.id}</strong></td>
+                <td data-label="Session"><strong>${r.courseCode}</strong> • ${r.date}</td>
+                <td data-label="Change">${r.currentStatus} → ${r.requestedStatus}</td>
+                <td data-label="Status">${badge(r.status)}</td>
+                <td data-label="Note" class="m-full text-muted">${esc(r.reviewerNote || "—")}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
       </div>
-      <div class="kpi-card alert">
-        <div class="kpi-label">At-Risk Students (&lt;75%)</div>
-        <div class="kpi-value tabular">${totalRisk}</div>
-        <div class="kpi-foot">Across both courses (student-course pairs)</div>
-      </div>
-      <div class="kpi-card warn">
-        <div class="kpi-label">Pending Requests</div>
-        <div class="kpi-value tabular">${pending}</div>
-        <div class="kpi-foot">Awaiting your decision</div>
-      </div>
+    </div>`;
+}
+
+/* ---------- TEACHER ---------- */
+function viewTeacherDash() {
+  const mine = ["CSC-301", "CSC-214"];
+  const c1 = courseAvg("CSC-301"), c2 = courseAvg("CSC-214");
+  const pend = pendingCount("teacher");
+  return `
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-lbl">CSC-301 Avg</div><div class="kpi-val tabular">${c1.avg}%</div><div class="kpi-sub">${c1.risk} below 75%</div></div>
+      <div class="kpi"><div class="kpi-lbl">CSC-214 Avg</div><div class="kpi-val tabular">${c2.avg}%</div><div class="kpi-sub">${c2.risk} below 75%</div></div>
+      <div class="kpi warn"><div class="kpi-lbl">Pending Disputes</div><div class="kpi-val tabular">${pend}</div><div class="kpi-sub">Needs review</div></div>
+      <div class="kpi"><div class="kpi-lbl">Draft Results</div><div class="kpi-val tabular">${state.assessments.filter(a=>mine.includes(a.courseCode)&&a.status==="Draft").length}</div><div class="kpi-sub">Ready to publish</div></div>
     </div>
 
     <div class="grid-2">
       <div class="card mb-0">
-        <div class="card-header">
-          <h2 class="card-title">My Courses — Quick Actions</h2>
-        </div>
+        <div class="card-head"><h2 class="card-title">My Courses</h2></div>
         <div class="card-body">
-          ${myCourses.map(code => {
-            const c = getCourseByCode(code);
-            const avg = computeCourseAverage(code);
-            const sessions = getCourseSessions(code);
+          ${mine.map(code => {
+            const c = getCourse(code), av = courseAvg(code);
             return `
-              <div style="border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:12px;">
+              <div style="border:1px solid var(--border);border-radius:10px;padding:13px;margin-bottom:10px;">
                 <div class="flex justify-between items-center" style="flex-wrap:wrap;gap:8px;">
-                  <div>
-                    <strong>${c.code} — ${escapeHtml(c.name)}</strong>
-                    <div class="text-subtle" style="font-size:12px">${c.schedule} • Room ${c.room} • ${sessions.length} lectures logged</div>
-                  </div>
-                  <div class="flex gap-2">
-                    <button class="btn btn-primary btn-sm" onclick="activeSessionCourse='${c.code}';activeSessionDate='${state.meta.today}';navigate('mark')">Mark Today</button>
-                    <button class="btn btn-secondary btn-sm" onclick="recordFilters.course='${c.code}';navigate('records')">View Roster</button>
+                  <div><strong>${c.code} — ${esc(c.name)}</strong><div class="text-subtle" style="font-size:12px">${c.schedule} • ${c.room} • ${av.avg}% avg</div></div>
+                  <div class="flex gap-2" style="flex-wrap:wrap">
+                    <button class="btn btn-primary btn-sm" onclick="markCourse='${code}';markDate=state.meta.today;go('mark')">Mark Today</button>
+                    <button class="btn btn-secondary btn-sm" onclick="filterState.asmCourse='${code}';go('results')">Results</button>
+                    <button class="btn btn-secondary btn-sm" onclick="filterState.course='${code}';filterState.pill='RISK';go('records')">At Risk (${av.risk})</button>
                   </div>
                 </div>
-                <div class="mt-2" style="font-size:12px;">
-                  Average: <strong>${avg.avg}%</strong> &nbsp;|&nbsp;
-                  <span class="${avg.atRiskCount>0?"text-danger":"text-success"}">${avg.atRiskCount} students below 75%</span>
-                </div>
-              </div>
-            `;
+              </div>`;
           }).join("")}
         </div>
       </div>
 
       <div class="card mb-0">
-        <div class="card-header">
-          <h2 class="card-title">Recent Pending Requests</h2>
-          <button class="btn btn-ghost btn-sm" onclick="navigate('requests')">See All →</button>
-        </div>
+        <div class="card-head"><h2 class="card-title">Pending Disputes</h2><button class="btn btn-ghost btn-sm" onclick="go('requests')">All →</button></div>
         <div class="card-body">
-          ${state.correctionRequests.filter(r => r.status === "Pending" && myCourses.includes(r.courseCode)).slice(0,3).map(r => `
-            <div style="border-bottom:1px solid var(--border);padding:10px 0;">
-              <div class="flex justify-between items-center">
-                <strong>${escapeHtml(r.studentName)} (${r.courseCode})</strong>
-                ${statusBadge(r.status)}
+          ${state.correctionRequests.filter(r => r.status==="Pending" && mine.includes(r.courseCode)).slice(0,3).map(r => `
+            <div style="padding:9px 0;border-bottom:1px solid var(--border);">
+              <div class="flex justify-between items-center"><strong>${esc(r.studentName)}</strong>${badge(r.status)}</div>
+              <div class="text-subtle" style="font-size:12px">${r.courseCode} • ${r.date} (${r.currentStatus}→${r.requestedStatus})</div>
+              <div class="flex gap-2 mt-2">
+                <button class="btn btn-success btn-sm" onclick="openDecision('${r.id}','Approved')">Approve</button>
+                <button class="btn btn-secondary btn-sm" onclick="openDecision('${r.id}','Rejected')">Reject</button>
               </div>
-              <div class="text-subtle" style="font-size:11.5px">${r.date}: ${r.currentStatus} → ${r.requestedStatus}</div>
-              <div class="mt-2 flex gap-2">
-                <button class="btn btn-success btn-sm" onclick="openDecisionModal('${r.id}','Approved')">Approve</button>
-                <button class="btn btn-secondary btn-sm" onclick="openDecisionModal('${r.id}','Rejected')">Reject</button>
-              </div>
-            </div>
-          `).join("") || '<div class="empty-state"><strong>All caught up!</strong>No pending requests.</div>'}
+            </div>`).join("") || `<div class="empty">No pending disputes.</div>`}
         </div>
       </div>
-    </div>
-  `;
+    </div>`;
 }
 
-function getOrInitDraft(courseCode, date) {
-  const key = `${courseCode}__${date}`;
-  const existing = state.sessions.find(s => s.courseCode === courseCode && s.date === date);
-  if (!draftAttendance[key]) {
-    const map = {};
-    state.students.forEach(st => {
-      map[st.id] = existing ? (existing.records[st.id] || "Present") : "Present";
-    });
-    draftAttendance[key] = map;
+function getDraft(code, date) {
+  const k = `${code}__${date}`;
+  const ex = state.sessions.find(s => s.courseCode === code && s.date === date);
+  if (!drafts[k]) {
+    const m = {};
+    state.students.forEach(s => m[s.id] = ex ? (ex.records[s.id] || "Present") : "Present");
+    drafts[k] = m;
   }
-  return { key, existing, draft: draftAttendance[key] };
+  return { k, ex, d: drafts[k] };
 }
 
-function renderMarkAttendance() {
-  const { key, existing, draft } = getOrInitDraft(activeSessionCourse, activeSessionDate);
-  const locked = existing && existing.locked;
-  const course = getCourseByCode(activeSessionCourse);
+function tally(map) {
+  let p = 0, a = 0, l = 0;
+  Object.values(map).forEach(v => { if (v === "Present") p++; else if (v === "Absent") a++; else l++; });
+  return { p, a, l };
+}
+
+function viewMarkSheet() {
+  const { k, ex, d } = getDraft(markCourse, markDate);
+  const locked = !!(ex && ex.locked);
+  const t = tally(d);
 
   return `
     <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Attendance Sheet — ${activeSessionCourse}</h2>
-          <p class="card-desc">${escapeHtml(course ? course.name : "")} • Sessions older than ${state.meta.editLockHours}h are locked to prevent unauthorized edits.</p>
-        </div>
-        ${locked ? '<span class="badge badge-locked">🔒 Locked Session</span>' : existing ? '<span class="badge badge-warn">✎ Existing Draft (Editable)</span>' : '<span class="badge badge-info">✦ New Session</span>'}
-      </div>
       <div class="card-body">
-        <div class="toolbar">
+        <div class="toolbar mb-0">
           <div class="field">
-            <label for="markCourse">Course</label>
-            <select id="markCourse" class="form-control" onchange="activeSessionCourse=this.value;render()">
-              <option value="CSC-301" ${activeSessionCourse==="CSC-301"?"selected":""}>CSC-301 (HCI)</option>
-              <option value="CSC-214" ${activeSessionCourse==="CSC-214"?"selected":""}>CSC-214 (DSA)</option>
+            <label for="mkCourse">Course</label>
+            <select id="mkCourse" class="input" onchange="guardDirty(()=>{markCourse=this.value;render();})">
+              <option value="CSC-301" ${markCourse==="CSC-301"?"selected":""}>CSC-301 (HCI)</option>
+              <option value="CSC-214" ${markCourse==="CSC-214"?"selected":""}>CSC-214 (DSA)</option>
             </select>
           </div>
           <div class="field">
-            <label for="markDate">Session Date</label>
-            <input id="markDate" type="date" class="form-control" value="${activeSessionDate}" onchange="activeSessionDate=this.value;render()">
+            <label for="mkDate">Date</label>
+            <input id="mkDate" type="date" class="input" value="${markDate}" onchange="guardDirty(()=>{markDate=this.value;render();})">
           </div>
           <div class="field grow">
-            <label for="markTopic">Lecture Topic</label>
-            <input id="markTopic" class="form-control" value="${escapeHtml(existing ? existing.topic : "Usability Evaluation Session")}" ${locked?"disabled":""}>
+            <label for="mkTopic">Topic</label>
+            <input id="mkTopic" class="input" value="${esc(ex ? ex.topic : "Usability Lab")}" ${locked?"disabled":""}>
+          </div>
+          <button class="btn btn-secondary btn-sm" onclick="guardDirty(()=>{markDate='2026-12-23';render();})">Load Locked</button>
+        </div>
+      </div>
+    </div>
+
+    ${locked ? `<div class="alert-strip warn"><span>🔒 Locked (&gt;48h). Changes require Admin override.</span></div>` : ""}
+
+    <div class="sticky-mark-bar">
+      <div class="tally-chips">
+        <span class="badge b-good tabular" id="tP">P: ${t.p}</span>
+        <span class="badge b-risk tabular" id="tA">A: ${t.a}</span>
+        <span class="badge b-warn tabular" id="tL">L: ${t.l}</span>
+        ${dirtyKey===k ? `<span class="badge b-info">Unsaved</span>` : ""}
+      </div>
+      <div class="flex gap-2">
+        <button class="btn btn-secondary btn-sm" ${locked?"disabled":""} onclick="markAllPresent('${k}')">All P</button>
+        <button class="btn btn-primary btn-sm" ${locked?"disabled":""} onclick="openSaveModal('${k}')">Save</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="table-wrap">
+        <table class="rtable">
+          <thead><tr><th>Roll No</th><th>Student</th><th>Current %</th><th>Status (1-Tap)</th></tr></thead>
+          <tbody>
+            ${state.students.map(st => {
+              const s = stuCourseStats(st.id, markCourse);
+              const val = d[st.id] || "Present";
+              return `
+                <tr class="${s.risk?"row-risk":""}">
+                  <td data-label="Roll" class="tabular"><strong>${st.id}</strong></td>
+                  <td data-label="Name">${esc(st.name)}</td>
+                  <td data-label="Current %" class="tabular ${s.risk?"text-danger":""}">${s.pct}%</td>
+                  <td data-label="Status">
+                    <div class="pal-group" data-row="${st.id}">
+                      <button type="button" class="pal-btn p ${val==="Present"?"on":""}" ${locked?"disabled":""} onclick="tapPAL('${k}','${st.id}','Present',this)" aria-label="Present">P</button>
+                      <button type="button" class="pal-btn a ${val==="Absent"?"on":""}" ${locked?"disabled":""} onclick="tapPAL('${k}','${st.id}','Absent',this)" aria-label="Absent">A</button>
+                      <button type="button" class="pal-btn l ${val==="Late"?"on":""}" ${locked?"disabled":""} onclick="tapPAL('${k}','${st.id}','Late',this)" aria-label="Late">L</button>
+                    </div>
+                  </td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function tapPAL(key, sid, status, btn) {
+  drafts[key][sid] = status;
+  dirtyKey = key;
+  const grp = btn.parentElement;
+  grp.querySelectorAll(".pal-btn").forEach(b => b.classList.remove("on"));
+  btn.classList.add("on");
+  const t = tally(drafts[key]);
+  const elP = document.getElementById("tP"), elA = document.getElementById("tA"), elL = document.getElementById("tL");
+  if (elP) { elP.textContent = `P: ${t.p}`; elA.textContent = `A: ${t.a}`; elL.textContent = `L: ${t.l}`; }
+}
+
+function markAllPresent(key) {
+  state.students.forEach(s => drafts[key][s.id] = "Present");
+  dirtyKey = key;
+  toast("All set to Present — tap Save to commit.", "info");
+  render();
+}
+
+function openSaveModal(key) {
+  const [code, date] = key.split("__");
+  const t = tally(drafts[key]);
+  const ti = document.getElementById("mkTopic");
+  pendingTopic = ti ? (ti.value.trim() || "Lecture") : "Lecture";
+  openModal(
+    `Save ${code} • ${date}`,
+    `<div class="tally-chips mb-0">
+       <span class="badge b-good">Present: ${t.p}</span>
+       <span class="badge b-risk">Absent: ${t.a}</span>
+       <span class="badge b-warn">Late: ${t.l}</span>
+     </div>
+     <p class="text-subtle mt-2" style="font-size:12px">Topic: ${esc(pendingTopic)} • Logged to Audit Trail.</p>`,
+    `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+     <button class="btn btn-primary" onclick="commitSave('${key}')">Confirm &amp; Save</button>`
+  );
+}
+
+function commitSave(key) {
+  const [code, date] = key.split("__");
+  const recCopy = clone(drafts[key]);
+  const t = tally(recCopy);
+  const ex = state.sessions.find(s => s.courseCode === code && s.date === date);
+  if (ex) { ex.records = recCopy; ex.topic = pendingTopic; logAudit("UPDATED_SESSION", `${code} • ${date}`, `${t.p} P, ${t.a} A, ${t.l} L.`); }
+  else {
+    state.sessions.push({ id: `SES-${1001 + state.sessions.length}`, courseCode: code, date, topic: pendingTopic, locked: false, markedBy: state.users.teacher.name, records: recCopy });
+    logAudit("MARKED_SESSION", `${code} • ${date}`, `${t.p} P, ${t.a} A, ${t.l} L.`);
+  }
+  dirtyKey = null; saveState(); closeModal();
+  toast(`Saved ${code} (${t.p}P / ${t.a}A / ${t.l}L).`, "ok"); render();
+}
+
+/* ---------- SEARCH & FILTER (Quick Pills + Live Search!) ---------- */
+function viewRecords(teacherScoped) {
+  const allowed = teacherScoped ? ["CSC-301", "CSC-214"] : state.courses.map(c => c.code);
+  const selC = allowed.includes(filterState.course) ? filterState.course : "ALL";
+  const q = filterState.search.trim().toLowerCase();
+
+  const rows = [];
+  state.students.forEach(st => {
+    allowed.forEach(code => {
+      if (selC !== "ALL" && code !== selC) return;
+      const s = stuCourseStats(st.id, code);
+      if (filterState.pill === "RISK" && !s.risk) return;
+      if (filterState.pill === "ABS" && s.a === 0) return;
+      if (q && !st.name.toLowerCase().includes(q) && !st.id.toLowerCase().includes(q) && !code.toLowerCase().includes(q)) return;
+      rows.push({ st, code, ...s });
+    });
+  });
+  rows.sort((a,b) => a.pct - b.pct);
+
+  return `
+    <div class="pill-row">
+      <button class="pill ${filterState.pill==="ALL"?"active":""}" onclick="filterState.pill='ALL';render()">All</button>
+      <button class="pill risk ${filterState.pill==="RISK"?"active":""}" onclick="filterState.pill='RISK';render()">⚠ Below 75%</button>
+      <button class="pill ${filterState.pill==="ABS"?"active":""}" onclick="filterState.pill='ABS';render()">Has Absences</button>
+      <span class="text-subtle" style="margin-left:auto;font-size:12px" id="recCount">${rows.length} rows</span>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <div class="toolbar mb-0">
+          <div class="field grow">
+            <label for="liveSearch">Instant Search</label>
+            <input id="liveSearch" class="input" value="${esc(filterState.search)}" placeholder="Name, roll no, or course..." oninput="filterState.search=this.value;renderRowsOnly(${teacherScoped})">
+          </div>
+          <div class="field">
+            <label for="cFilt">Course</label>
+            <select id="cFilt" class="input" onchange="filterState.course=this.value;render()">
+              <option value="ALL" ${selC==="ALL"?"selected":""}>All Courses</option>
+              ${allowed.map(c => `<option value="${c}" ${selC===c?"selected":""}>${c}</option>`).join("")}
+            </select>
+          </div>
+          <button class="btn btn-secondary" onclick="filterState.course='ALL';filterState.search='';filterState.pill='ALL';render()">Reset</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="rtable">
+          <thead><tr><th>Roll No</th><th>Student</th><th>Course</th><th>P / L / A</th><th>%</th><th>Status</th></tr></thead>
+          <tbody id="recTbody">${renderRecordRows(rows)}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function renderRecordRows(rows) {
+  if (!rows.length) return `<tr><td colspan="6" class="empty">No matching records.</td></tr>`;
+  return rows.map(r => `
+    <tr class="${r.risk?"row-risk":""}">
+      <td data-label="Roll" class="tabular"><strong>${r.st.id}</strong></td>
+      <td data-label="Student">${esc(r.st.name)}</td>
+      <td data-label="Course">${r.code}</td>
+      <td data-label="P/L/A" class="tabular">${r.p} / ${r.l} / ${r.a}</td>
+      <td data-label="%" class="tabular"><strong>${r.pct}%</strong></td>
+      <td data-label="Status">${r.risk ? `<span class="badge b-risk">⚠ Below 75%</span>` : `<span class="badge b-good">✓ Eligible</span>`}</td>
+    </tr>`).join("");
+}
+
+function renderRowsOnly(teacherScoped) {
+  const allowed = teacherScoped ? ["CSC-301", "CSC-214"] : state.courses.map(c => c.code);
+  const selC = allowed.includes(filterState.course) ? filterState.course : "ALL";
+  const q = filterState.search.trim().toLowerCase();
+  const rows = [];
+  state.students.forEach(st => allowed.forEach(code => {
+    if (selC !== "ALL" && code !== selC) return;
+    const s = stuCourseStats(st.id, code);
+    if (filterState.pill === "RISK" && !s.risk) return;
+    if (filterState.pill === "ABS" && s.a === 0) return;
+    if (q && !st.name.toLowerCase().includes(q) && !st.id.toLowerCase().includes(q) && !code.toLowerCase().includes(q)) return;
+    rows.push({ st, code, ...s });
+  }));
+  rows.sort((a,b) => a.pct - b.pct);
+  const tb = document.getElementById("recTbody"), rc = document.getElementById("recCount");
+  if (tb) tb.innerHTML = renderRecordRows(rows);
+  if (rc) rc.textContent = `${rows.length} rows`;
+}
+
+/* ---------- RESULTS / ASSESSMENTS MODULE (Requested by WhatsApp Reviewers!) ---------- */
+function viewTeacherResults() {
+  const mine = ["CSC-301", "CSC-214"];
+  const code = mine.includes(filterState.asmCourse) ? filterState.asmCourse : "CSC-301";
+  const list = state.assessments.filter(a => a.courseCode === code);
+  let active = list.find(a => a.id === filterState.asmId) || list[0];
+  if (active) filterState.asmId = active.id;
+
+  const vals = active ? state.students.map(s => Number(active.marks[s.id]) || 0) : [];
+  const avg = vals.length ? Math.round((vals.reduce((a,b)=>a+b,0)/vals.length)*10)/10 : 0;
+
+  return `
+    <div class="alert-strip info">
+      <span><strong>Assessments &amp; Results</strong> — Added based on user feedback (alongside attendance).</span>
+      <button class="btn btn-primary btn-sm" onclick="openNewAssessment('${code}')">+ New Assessment</button>
+    </div>
+
+    <div class="pill-row">
+      ${mine.map(c => `<button class="pill ${code===c?"active":""}" onclick="filterState.asmCourse='${c}';filterState.asmId='';render()">${c}</button>`).join("")}
+      ${list.map(a => `<button class="pill ${active?.id===a.id?"active":""}" onclick="filterState.asmId='${a.id}';render()">${esc(a.title.split('—')[0].trim())}</button>`).join("")}
+    </div>
+
+    ${active ? `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">${esc(active.title)} (${active.maxMarks} marks)</h2>
+            <span class="text-subtle" style="font-size:12px">Class Avg: ${avg}/${active.maxMarks} • ${badge(active.status)}</span>
+          </div>
+          <div class="flex gap-2" style="flex-wrap:wrap">
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer">
+              ⬆ Upload CSV <input type="file" accept=".csv" class="hidden" onchange="importMarksCsv(this,'${active.id}')">
+            </label>
+            <button class="btn btn-success btn-sm" onclick="publishAssessment('${active.id}')">${active.status==="Published"?"Save Changes":"Save & Publish"}</button>
           </div>
         </div>
-
-        ${locked ? `
-          <div class="banner banner-warn">
-            <div><strong>Editing Disabled:</strong> This session (${activeSessionDate}) exceeds the ${state.meta.editLockHours}-hour edit window. Any change requires an escalated <strong>Administrator override</strong> with audit logging.</div>
-          </div>
-        ` : ""}
-
-        <div class="table-wrap" style="border:1px solid var(--border);border-radius:var(--radius-sm);">
-          <table>
-            <thead>
-              <tr><th>Roll Number</th><th>Student Name</th><th>Current %</th><th>Attendance Status</th></tr>
-            </thead>
+        <div class="table-wrap">
+          <table class="rtable">
+            <thead><tr><th>Roll No</th><th>Student</th><th>Marks (/${active.maxMarks})</th><th>%</th></tr></thead>
             <tbody>
               ${state.students.map(st => {
-                const stats = computeStudentCourseStats(st.id, activeSessionCourse);
-                const val = draft[st.id] || "Present";
+                const v = Number(active.marks[st.id]) || 0;
+                const pct = Math.round((v / active.maxMarks) * 100);
                 return `
                   <tr>
-                    <td class="tabular"><strong>${st.id}</strong></td>
-                    <td>${escapeHtml(st.name)}</td>
-                    <td class="tabular ${stats.atRisk?"text-danger":""}">${stats.pct}%</td>
-                    <td>
-                      <select class="att-select" aria-label="Status for ${escapeHtml(st.name)}" ${locked?"disabled":""} onchange="setDraftStatus('${key}','${st.id}',this.value)">
-                        <option value="Present" ${val==="Present"?"selected":""}>Present</option>
-                        <option value="Absent" ${val==="Absent"?"selected":""}>Absent</option>
-                        <option value="Late" ${val==="Late"?"selected":""}>Late</option>
-                      </select>
-                    </td>
-                  </tr>
-                `;
+                    <td data-label="Roll" class="tabular"><strong>${st.id}</strong></td>
+                    <td data-label="Student">${esc(st.name)}</td>
+                    <td data-label="Marks"><input type="number" step="0.5" min="0" max="${active.maxMarks}" class="mark-input" value="${v}" onchange="updateMark('${active.id}','${st.id}',this.value,${active.maxMarks})"></td>
+                    <td data-label="%" class="tabular">${pct}%</td>
+                  </tr>`;
               }).join("")}
             </tbody>
           </table>
         </div>
-
-        <div class="flex justify-between items-center mt-3" style="flex-wrap:wrap;gap:10px;">
-          <div class="text-subtle" style="font-size:12px;">
-            Showing ${state.students.length} students. Remember to save after making changes.
-          </div>
-          <div class="flex gap-2">
-            <button type="button" class="btn btn-secondary" onclick="activeSessionDate='2026-12-23';render()">Load Past (Locked)</button>
-            <button type="button" class="btn btn-primary" ${locked?"disabled":""} onclick="saveAttendanceSession('${key}')">Save Attendance</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
+      </div>` : `<div class="empty">No assessments yet.</div>`}`;
 }
 
-function setDraftStatus(key, studentId, value) {
-  if (!draftAttendance[key]) draftAttendance[key] = {};
-  draftAttendance[key][studentId] = value;
+function updateMark(asmId, sid, val, max) {
+  const a = state.assessments.find(x => x.id === asmId);
+  const num = Math.max(0, Math.min(max, Number(val) || 0));
+  a.marks[sid] = num;
+  saveState();
 }
-
-let pendingSaveTopic = "";
-function saveAttendanceSession(key) {
-  const [courseCode, date] = key.split("__");
-  const draft = draftAttendance[key];
-  const topicInput = document.getElementById("markTopic");
-  pendingSaveTopic = topicInput ? (topicInput.value.trim() || "Regular Lecture") : "Regular Lecture";
-
-  let p = 0, a = 0, l = 0;
-  Object.values(draft).forEach(v => { if (v === "Present") p++; else if (v === "Absent") a++; else l++; });
-
-  const existing = state.sessions.find(s => s.courseCode === courseCode && s.date === date);
-  if (existing && existing.locked) {
-    showToast("Cannot overwrite a locked session.", "error");
-    return;
-  }
-
+function publishAssessment(asmId) {
+  const a = state.assessments.find(x => x.id === asmId);
+  a.status = "Published";
+  logAudit("RESULTS_UPLOADED", `${a.courseCode} • ${a.title}`, `Published marks (/${a.maxMarks}) for ${state.students.length} students.`);
+  saveState(); toast(`${a.title} published.`, "ok"); render();
+}
+function openNewAssessment(code) {
   openModal(
-    "Confirm Save Attendance",
-    `<p>Save attendance for <strong>${courseCode}</strong> on <strong>${date}</strong>?</p>
-     <div class="banner banner-info" style="margin-bottom:0">
-       <div><strong>Summary:</strong> ${p} Present &nbsp;|&nbsp; ${a} Absent &nbsp;|&nbsp; ${l} Late (Total: ${p+a+l})</div>
-     </div>
-     <p class="form-hint mt-2">Topic: ${escapeHtml(pendingSaveTopic)}. This action will be recorded in the system Audit Trail.</p>`,
+    `New Assessment — ${code}`,
+    `<div class="form-group"><label for="naTitle">Title *</label><input id="naTitle" class="input" placeholder="e.g., Quiz 2 — Accessibility"></div>
+     <div class="form-grid">
+       <div class="form-group"><label for="naType">Type</label><select id="naType" class="input"><option>Quiz</option><option>Assignment</option><option>Lab</option><option>Midterm</option><option>Final</option></select></div>
+       <div class="form-group"><label for="naMax">Max Marks</label><input id="naMax" type="number" min="1" max="100" class="input" value="10"></div>
+     </div>`,
     `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-     <button class="btn btn-primary" onclick="confirmSaveSession('${key}')">Confirm & Save</button>`
+     <button class="btn btn-primary" onclick="createAssessment('${code}')">Create</button>`
   );
 }
-
-function confirmSaveSession(key) {
-  const topic = pendingSaveTopic || "Regular Lecture";
-  const [courseCode, date] = key.split("__");
-  const draft = deepClone(draftAttendance[key]);
-  let p = 0, a = 0, l = 0;
-  Object.values(draft).forEach(v => { if (v === "Present") p++; else if (v === "Absent") a++; else l++; });
-
-  const existing = state.sessions.find(s => s.courseCode === courseCode && s.date === date);
-  if (existing) {
-    existing.records = draft;
-    existing.topic = topic;
-    existing.savedAt = `${state.meta.today} 18:05`;
-    addAudit("UPDATED_SESSION", `${courseCode} • ${date}`, `Updated records (${p} P, ${a} A, ${l} L).`);
-  } else {
-    state.sessions.push({
-      id: `SES-${1001 + state.sessions.length}`,
-      courseCode,
-      date,
-      topic,
-      locked: false,
-      savedAt: `${state.meta.today} 18:05`,
-      markedBy: state.users.teacher.name,
-      records: draft
+function createAssessment(code) {
+  const title = document.getElementById("naTitle").value.trim();
+  const type = document.getElementById("naType").value;
+  const maxMarks = Math.max(1, Number(document.getElementById("naMax").value) || 10);
+  if (!title) { toast("Enter a title.", "warn"); return; }
+  const marks = {}; state.students.forEach(s => marks[s.id] = 0);
+  const id = `ASM-${101 + state.assessments.length}`;
+  state.assessments.push({ id, courseCode: code, title, type, maxMarks, weight: maxMarks, date: state.meta.today, status: "Draft", marks });
+  filterState.asmId = id;
+  logAudit("CREATED_ASSESSMENT", `${code} • ${title}`, `Created draft (${maxMarks} marks).`);
+  saveState(); closeModal(); toast("Assessment created.", "ok"); render();
+}
+function importMarksCsv(input, asmId) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const a = state.assessments.find(x => x.id === asmId);
+    let updated = 0;
+    reader.result.split(/\r?\n/).forEach(line => {
+      const [id, m] = line.split(",").map(s => s?.trim());
+      if (id && a.marks.hasOwnProperty(id) && !isNaN(Number(m))) {
+        a.marks[id] = Math.max(0, Math.min(a.maxMarks, Number(m)));
+        updated++;
+      }
     });
-    addAudit("MARKED_SESSION", `${courseCode} • ${date}`, `Saved new session (${p} P, ${a} A, ${l} L).`);
-  }
-  saveState();
-  closeModal();
-  showToast(`Attendance saved for ${courseCode} (${date}): ${p}P / ${a}A / ${l}L.`, "success");
-  render();
+    saveState();
+    toast(updated ? `Imported ${updated} student marks.` : "Expected CSV format: RollNo,Marks", updated ? "ok" : "warn");
+    render();
+  };
+  reader.readAsText(file);
 }
 
-/* ---------- SEARCH & FILTER RECORDS (Teacher & Admin) ---------- */
-function renderRecordsPage(teacherScoped) {
-  const allowedCourses = teacherScoped ? ["CSC-301", "CSC-214"] : state.courses.map(c => c.code);
-  const q = (recordFilters.search || "").toLowerCase().trim();
-  const selCourse = allowedCourses.includes(recordFilters.course) ? recordFilters.course : "ALL";
-  const rows = [];
-
-  state.students.forEach(st => {
-    allowedCourses.forEach(code => {
-      if (selCourse !== "ALL" && code !== selCourse) return;
-      const stats = computeStudentCourseStats(st.id, code);
-      if (recordFilters.atRiskOnly && !stats.atRisk) return;
-      if (recordFilters.status === "Present" && stats.present === 0) return;
-      if (recordFilters.status === "Absent" && stats.absent === 0) return;
-      if (q && !st.name.toLowerCase().includes(q) && !st.id.toLowerCase().includes(q) && !code.toLowerCase().includes(q)) return;
-      rows.push({ student: st, courseCode: code, ...stats });
-    });
-  });
-
-  rows.sort((a, b) => a.pct - b.pct);
-
+function viewAdminResults() {
   return `
     <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Search & Filter Attendance Records</h2>
-          <p class="card-desc">Showing ${rows.length} student-course records${teacherScoped ? " (scoped to your assigned courses)." : " (all courses)."}</p>
-        </div>
-        <button class="btn btn-secondary btn-sm" onclick="advFiltersOpen=!advFiltersOpen;render()">
-          ${advFiltersOpen ? "Hide" : "Advanced"} Filters ▾
-        </button>
-      </div>
-      <div class="card-body">
-        <div class="toolbar">
-          <div class="field grow">
-            <label for="searchBox">Search Student / Roll No / Course</label>
-            <input id="searchBox" class="form-control" value="${escapeHtml(recordFilters.search)}" placeholder="e.g., Ayesha or 2023-CS-405" oninput="recordFilters.search=this.value">
-          </div>
-          <div class="field">
-            <label for="courseSel">Course</label>
-            <select id="courseSel" class="form-control" onchange="recordFilters.course=this.value">
-              <option value="ALL" ${selCourse==="ALL"?"selected":""}>All Courses</option>
-              ${allowedCourses.map(c => `<option value="${c}" ${selCourse===c?"selected":""}>${c}</option>`).join("")}
-            </select>
-          </div>
-          <button class="btn btn-primary" onclick="render()">Apply</button>
-          <button class="btn btn-secondary" onclick="recordFilters={course:'ALL',search:'',status:'ALL',atRiskOnly:false,dateFrom:'',dateTo:''};render()">Reset</button>
-        </div>
-
-        ${advFiltersOpen ? `
-          <div class="adv-filters">
-            <div class="toolbar mb-0">
-              <div class="field">
-                <label for="riskChk">Threshold Filter</label>
-                <label style="display:flex;align-items:center;gap:6px;font-weight:500;padding:7px 0;">
-                  <input id="riskChk" type="checkbox" ${recordFilters.atRiskOnly?"checked":""} onchange="recordFilters.atRiskOnly=this.checked;render()">
-                  Only Below ${state.meta.minAttendanceThreshold}% (At Risk)
-                </label>
-              </div>
-              <div class="field">
-                <label for="stSel">Contains Status</label>
-                <select id="stSel" class="form-control" onchange="recordFilters.status=this.value;render()">
-                  <option value="ALL" ${recordFilters.status==="ALL"?"selected":""}>Any Status</option>
-                  <option value="Absent" ${recordFilters.status==="Absent"?"selected":""}>Has Absences</option>
-                  <option value="Present" ${recordFilters.status==="Present"?"selected":""}>Has Present Marks</option>
-                </select>
-              </div>
-            </div>
-          </div>
-        ` : ""}
-
-        <div class="table-wrap mt-3">
-          <table>
-            <thead>
-              <tr><th>Roll No</th><th>Student Name</th><th>Course</th><th>P / L / A</th><th>Total</th><th>Attendance %</th><th>Eligibility</th></tr>
-            </thead>
-            <tbody>
-              ${rows.length === 0 ? `<tr><td colspan="7" class="empty-state"><strong>No matching records</strong>Try adjusting your search or filter criteria.</td></tr>` :
-                rows.map(r => `
-                  <tr class="${r.atRisk ? "row-risk" : ""}">
-                    <td class="tabular"><strong>${r.student.id}</strong></td>
-                    <td>${escapeHtml(r.student.name)}</td>
-                    <td>${r.courseCode}</td>
-                    <td class="tabular">${r.present} / ${r.late} / ${r.absent}</td>
-                    <td class="tabular">${r.total}</td>
-                    <td class="tabular"><strong>${r.pct}%</strong></td>
-                    <td>${r.atRisk ? '<span class="badge badge-risk">⚠ Below 75%</span>' : '<span class="badge badge-present">✓ Eligible</span>'}</td>
-                  </tr>
-                `).join("")}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-/* ---------- CORRECTION REQUESTS REVIEW (Teacher & Admin) ---------- */
-function renderReviewRequests(role) {
-  const list = role === "teacher"
-    ? state.correctionRequests.filter(r => ["CSC-301", "CSC-214"].includes(r.courseCode))
-    : state.correctionRequests;
-
-  return `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">${role === "admin" ? "All Department Correction Requests" : "Course Correction Requests"}</h2>
-          <p class="card-desc">Every approval or rejection updates attendance automatically and writes to the Audit Trail Log.</p>
-        </div>
-      </div>
+      <div class="card-head"><h2 class="card-title">Course Assessments Status</h2></div>
       <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>ID</th><th>Student</th><th>Course / Date</th><th>Change</th><th>Reason & Proof</th><th>Status</th><th>Action</th></tr>
-          </thead>
+        <table class="rtable">
+          <thead><tr><th>Course</th><th>Assessment</th><th>Date</th><th>Avg</th><th>Status</th></tr></thead>
           <tbody>
-            ${list.map(r => {
-              const canAct = (role === "teacher" && r.status === "Pending") || (role === "admin" && (r.status === "Escalated" || r.status === "Pending"));
+            ${state.assessments.map(a => {
+              const vals = state.students.map(s => Number(a.marks[s.id]) || 0);
+              const avg = Math.round((vals.reduce((x,y)=>x+y,0)/vals.length)*10)/10;
               return `
                 <tr>
-                  <td class="tabular"><strong>${r.id}</strong></td>
-                  <td>${escapeHtml(r.studentName)}<div class="text-subtle tabular" style="font-size:11px">${r.studentId}</div></td>
-                  <td><strong>${r.courseCode}</strong><div class="text-subtle tabular" style="font-size:11.5px">${r.date}</div></td>
-                  <td>${r.currentStatus} → <strong>${r.requestedStatus}</strong></td>
-                  <td style="max-width:250px">${escapeHtml(r.reason)}${r.evidence ? `<div class="form-hint">📎 ${escapeHtml(r.evidence)}</div>`:""}${r.reviewerNote ? `<div class="form-hint"><em>Note: ${escapeHtml(r.reviewerNote)}</em></div>`:""}</td>
-                  <td>${statusBadge(r.status)}</td>
-                  <td>
-                    ${canAct ? `
-                      <div class="flex gap-2" style="flex-wrap:wrap">
-                        <button class="btn btn-success btn-sm" onclick="openDecisionModal('${r.id}','Approved')">Approve</button>
-                        <button class="btn btn-danger btn-sm" onclick="openDecisionModal('${r.id}','Rejected')">Reject</button>
-                        ${role === "teacher" ? `<button class="btn btn-secondary btn-sm" onclick="openDecisionModal('${r.id}','Escalated')">Escalate</button>` : ""}
-                      </div>
-                    ` : `<span class="text-subtle" style="font-size:11.5px">${r.reviewedBy ? `By ${escapeHtml(r.reviewedBy)}` : "No action"}</span>`}
-                  </td>
-                </tr>
-              `;
+                  <td data-label="Course"><strong>${a.courseCode}</strong></td>
+                  <td data-label="Assessment">${esc(a.title)}</td>
+                  <td data-label="Date" class="tabular">${a.date}</td>
+                  <td data-label="Avg" class="tabular">${avg}/${a.maxMarks}</td>
+                  <td data-label="Status">${badge(a.status)}</td>
+                </tr>`;
             }).join("")}
           </tbody>
         </table>
       </div>
-    </div>
-  `;
+    </div>`;
 }
 
-function openDecisionModal(reqId, decision) {
-  const req = state.correctionRequests.find(r => r.id === reqId);
-  if (!req) return;
+/* ---------- REQUEST QUEUE (Status Tabs!) ---------- */
+function viewReviewQueue(r) {
+  const base = r === "teacher" ? state.correctionRequests.filter(x => ["CSC-301","CSC-214"].includes(x.courseCode)) : state.correctionRequests;
+  const tab = filterState.reqTab;
+  const tabs = r === "admin" ? ["ALL","Escalated","Pending","Approved","Rejected"] : ["ALL","Pending","Approved","Rejected","Escalated"];
+  const list = tab === "ALL" ? base : base.filter(x => x.status === tab);
+
+  return `
+    <div class="pill-row">
+      ${tabs.map(t => {
+        const c = t === "ALL" ? base.length : base.filter(x => x.status === t).length;
+        return `<button class="pill ${tab===t?"active":""}" onclick="filterState.reqTab='${t}';render()">${t} (${c})</button>`;
+      }).join("")}
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table class="rtable">
+          <thead><tr><th>ID</th><th>Student</th><th>Session</th><th>Change</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>
+            ${list.length ? list.map(q => {
+              const act = (r==="teacher" && q.status==="Pending") || (r==="admin" && ["Escalated","Pending"].includes(q.status));
+              return `
+                <tr>
+                  <td data-label="ID" class="tabular"><strong>${q.id}</strong></td>
+                  <td data-label="Student">${esc(q.studentName)}</td>
+                  <td data-label="Session"><strong>${q.courseCode}</strong> • ${q.date}</td>
+                  <td data-label="Change">${q.currentStatus}→${q.requestedStatus}</td>
+                  <td data-label="Reason" class="m-full">${esc(q.reason)}${q.evidence?` <span class="text-subtle">(${esc(q.evidence)})</span>`:""}</td>
+                  <td data-label="Status">${badge(q.status)}</td>
+                  <td data-label="Action">${act ? `
+                    <div class="flex gap-2" style="flex-wrap:wrap">
+                      <button class="btn btn-success btn-sm" onclick="openDecision('${q.id}','Approved')">Approve</button>
+                      <button class="btn btn-danger btn-sm" onclick="openDecision('${q.id}','Rejected')">Reject</button>
+                    </div>` : `<span class="text-subtle">${esc(q.reviewedBy || "—")}</span>`}</td>
+                </tr>`;
+            }).join("") : `<tr><td colspan="7" class="empty">No ${tab} requests.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function openDecision(id, dec) {
+  const q = state.correctionRequests.find(x => x.id === id);
   openModal(
-    `${decision === "Approved" ? "Approve" : decision === "Rejected" ? "Reject" : "Escalate"} Request ${req.id}`,
-    `<p><strong>${escapeHtml(req.studentName)}</strong> (${req.studentId}) — ${req.courseCode} on ${req.date}<br>
-     Requested change: <strong>${req.currentStatus} → ${req.requestedStatus}</strong></p>
-     <div class="form-group">
-       <label for="decNote">Reviewer Note ${decision === "Rejected" ? "*" : "(Recommended)"}</label>
-       <textarea id="decNote" class="form-control" placeholder="Record reason for audit trail..."></textarea>
-     </div>`,
+    `${dec}: ${id}`,
+    `<p style="margin-top:0"><strong>${esc(q.studentName)}</strong> • ${q.courseCode} (${q.date})<br>${q.currentStatus} → <strong>${q.requestedStatus}</strong></p>
+     <div class="form-group mb-0"><label for="dn">Note ${dec==="Rejected"?"*":"(optional)"}</label><textarea id="dn" class="input" placeholder="Audit reason..."></textarea></div>`,
     `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-     <button class="btn ${decision==="Approved"?"btn-success":decision==="Rejected"?"btn-danger":"btn-primary"}" onclick="applyDecision('${req.id}','${decision}')">Confirm ${decision}</button>`
+     <button class="btn ${dec==="Approved"?"btn-success":"btn-danger"}" onclick="applyDecision('${id}','${dec}')">Confirm</button>`
   );
 }
-
-function applyDecision(reqId, decision) {
-  const req = state.correctionRequests.find(r => r.id === reqId);
-  const note = document.getElementById("decNote").value.trim();
-  if (decision === "Rejected" && !note) {
-    showToast("Please provide a brief reason before rejecting.", "warn");
-    return;
+function applyDecision(id, dec) {
+  const q = state.correctionRequests.find(x => x.id === id);
+  const note = document.getElementById("dn").value.trim();
+  if (dec === "Rejected" && !note) { toast("Note required to reject.", "warn"); return; }
+  q.status = dec; q.reviewerNote = note || "Verified."; q.reviewedBy = state.users[role].name;
+  if (dec === "Approved") {
+    const s = state.sessions.find(x => x.courseCode === q.courseCode && x.date === q.date);
+    if (s) s.records[q.studentId] = q.requestedStatus;
   }
-  req.status = decision;
-  req.escalated = decision === "Escalated";
-  req.reviewerNote = note || (decision === "Approved" ? "Verified and updated." : "Escalated for admin override.");
-  req.reviewedBy = state.users[currentRole].name;
-
-  if (decision === "Approved") {
-    const ses = state.sessions.find(s => s.courseCode === req.courseCode && s.date === req.date);
-    if (ses) ses.records[req.studentId] = req.requestedStatus;
-    addAudit("APPROVED_CORRECTION", `${req.id} • ${req.studentId}`, `Changed ${req.courseCode} (${req.date}) ${req.currentStatus} → ${req.requestedStatus}. Note: ${req.reviewerNote}`);
-  } else if (decision === "Rejected") {
-    addAudit("REJECTED_CORRECTION", `${req.id} • ${req.studentId}`, `Rejected ${req.courseCode} (${req.date}). Reason: ${req.reviewerNote}`);
-  } else {
-    addAudit("ESCALATED_REQUEST", `${req.id} • ${req.studentId}`, `Escalated to Admin. Note: ${req.reviewerNote}`);
-  }
-  saveState();
-  closeModal();
-  showToast(`Request ${req.id} marked as ${decision}. Audit trail updated.`, "success");
-  render();
+  logAudit(dec==="Approved"?"APPROVED_CORRECTION":"REJECTED_CORRECTION", `${id} • ${q.studentId}`, `${q.courseCode} (${q.date}) — ${q.reviewerNote}`);
+  saveState(); closeModal(); toast(`${id} ${dec}.`, "ok"); render();
 }
 
-/* ---------- REPORTS & CSV EXPORT ---------- */
-function renderReportsPage(role) {
-  const allowedCourses = role === "teacher" ? ["CSC-301", "CSC-214"] : state.courses.map(c => c.code);
-  const selCourse = recordFilters.reportCourse && allowedCourses.includes(recordFilters.reportCourse) ? recordFilters.reportCourse : allowedCourses[0];
-  const maskNames = !!recordFilters.maskPrivacy;
-
-  const course = getCourseByCode(selCourse);
-  const avg = computeCourseAverage(selCourse);
-  const rows = state.students.map((st, idx) => ({
-    student: st,
-    displayName: maskNames ? `Student #${String(idx+1).padStart(2,"0")}` : st.name,
-    displayId: maskNames ? `ANON-${String(idx+1).padStart(3,"0")}` : st.id,
-    ...computeStudentCourseStats(st.id, selCourse)
-  }));
+/* ---------- REPORTS (With In-Page CSV Preview Modal!) ---------- */
+function viewReports(r) {
+  const allowed = r === "teacher" ? ["CSC-301","CSC-214"] : state.courses.map(c => c.code);
+  const code = allowed.includes(filterState.repCourse) ? filterState.repCourse : allowed[0];
+  const mask = filterState.mask;
+  const av = courseAvg(code);
 
   return `
     <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">Attendance Summary Report — ${selCourse}</h2>
-          <p class="card-desc">${escapeHtml(course ? course.name : "")} • Avg: ${avg.avg}% • At Risk (&lt;75%): ${avg.atRiskCount} students</p>
-        </div>
+      <div class="card-head">
+        <div><h2 class="card-title">${code} Report</h2><span class="text-subtle" style="font-size:12px">Avg ${av.avg}% • ${av.risk} below 75%</span></div>
         <div class="flex gap-2 no-print" style="flex-wrap:wrap">
-          <button class="btn btn-secondary btn-sm" onclick="window.print()">🖨 Print View</button>
-          <button class="btn btn-primary btn-sm" onclick="exportReportCsv('${selCourse}', ${maskNames})">⬇ Generate Report (CSV)</button>
+          <button class="btn btn-secondary btn-sm" onclick="window.print()">Print</button>
+          <button class="btn btn-primary btn-sm" onclick="openCsvPreview('${code}')">Preview &amp; Export CSV</button>
         </div>
       </div>
       <div class="card-body">
-        <div class="toolbar no-print">
-          <div class="field">
-            <label for="repCourse">Select Course</label>
-            <select id="repCourse" class="form-control" onchange="recordFilters.reportCourse=this.value;render()">
-              ${allowedCourses.map(c => `<option value="${c}" ${selCourse===c?"selected":""}>${c}</option>`).join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label for="maskToggle">Privacy Option</label>
-            <label style="display:flex;align-items:center;gap:6px;padding:7px 0;font-weight:500;">
-              <input id="maskToggle" type="checkbox" ${maskNames?"checked":""} onchange="recordFilters.maskPrivacy=this.checked;render()">
-              Mask student identities in export
-            </label>
-          </div>
-        </div>
-
-        <div class="table-wrap" style="border:1px solid var(--border);border-radius:var(--radius-sm);">
-          <table>
-            <thead>
-              <tr><th>Roll Number</th><th>Student Name</th><th>Present</th><th>Late</th><th>Absent</th><th>Total</th><th>%</th><th>Status</th></tr>
-            </thead>
-            <tbody>
-              ${rows.map(r => `
-                <tr class="${r.atRisk?"row-risk":""}">
-                  <td class="tabular"><strong>${r.displayId}</strong></td>
-                  <td>${escapeHtml(r.displayName)}</td>
-                  <td class="tabular">${r.present}</td>
-                  <td class="tabular">${r.late}</td>
-                  <td class="tabular">${r.absent}</td>
-                  <td class="tabular">${r.total}</td>
-                  <td class="tabular"><strong>${r.pct}%</strong></td>
-                  <td>${r.atRisk ? '<span class="badge badge-risk">Shortage</span>' : '<span class="badge badge-present">Eligible</span>'}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
+        <div class="pill-row no-print">
+          ${allowed.map(c => `<button class="pill ${code===c?"active":""}" onclick="filterState.repCourse='${c}';render()">${c}</button>`).join("")}
+          <label style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer;">
+            <input type="checkbox" ${mask?"checked":""} onchange="filterState.mask=this.checked;render()"> Mask Names/IDs
+          </label>
         </div>
       </div>
-    </div>
-  `;
+      <div class="table-wrap">
+        <table class="rtable">
+          <thead><tr><th>Roll</th><th>Name</th><th>P / L / A</th><th>%</th><th>Status</th></tr></thead>
+          <tbody>
+            ${state.students.map((st,i) => {
+              const s = stuCourseStats(st.id, code);
+              return `
+                <tr class="${s.risk?"row-risk":""}">
+                  <td data-label="Roll" class="tabular"><strong>${mask?`ANON-${String(i+1).padStart(3,"0")}`:st.id}</strong></td>
+                  <td data-label="Name">${mask?`Student ${i+1}`:esc(st.name)}</td>
+                  <td data-label="P/L/A" class="tabular">${s.p} / ${s.l} / ${s.a}</td>
+                  <td data-label="%" class="tabular"><strong>${s.pct}%</strong></td>
+                  <td data-label="Status">${s.risk?`<span class="badge b-risk">Shortage</span>`:`<span class="badge b-good">Eligible</span>`}</td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
 }
 
-function exportReportCsv(courseCode, maskNames) {
-  const header = ["RollNumber", "StudentName", "Course", "Present", "Late", "Absent", "Total", "Percentage", "Eligibility"];
-  const lines = [header.join(",")];
-  state.students.forEach((st, idx) => {
-    const stats = computeStudentCourseStats(st.id, courseCode);
-    const id = maskNames ? `ANON-${String(idx+1).padStart(3,"0")}` : st.id;
-    const name = maskNames ? `Student ${String(idx+1).padStart(2,"0")}` : st.name;
-    lines.push([id, `"${name}"`, courseCode, stats.present, stats.late, stats.absent, stats.total, `${stats.pct}%`, stats.atRisk ? "Shortage (<75%)" : "Eligible"].join(","));
+function openCsvPreview(code) {
+  const mask = filterState.mask;
+  const sample = state.students.slice(0,5).map((st,i) => {
+    const s = stuCourseStats(st.id, code);
+    return `${mask?`ANON-${String(i+1).padStart(3,"0")}`:st.id}, ${mask?`Student ${i+1}`:st.name}, ${s.pct}%, ${s.risk?"Shortage":"Eligible"}`;
+  }).join("\n");
+  openModal(
+    `Export Preview — ${code}.csv`,
+    `<div class="flex justify-between items-center mb-0">
+       <span class="badge ${mask?"b-good":"b-warn"}">${mask?"🔒 Privacy Masked":"Identifiable Names"}</span>
+       <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer">
+         <input type="checkbox" ${mask?"checked":""} onchange="filterState.mask=this.checked;openCsvPreview('${code}')"> Mask IDs
+       </label>
+     </div>
+     <pre style="background:#f1f5f9;border:1px solid var(--border);padding:10px;border-radius:8px;font-size:11.5px;overflow-x:auto;margin-top:10px;">Roll,Name,Pct,Status\n${esc(sample)}\n... (${state.students.length} total rows)</pre>`,
+    `<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+     <button class="btn btn-primary" onclick="downloadCsv('${code}')">Download CSV</button>`
+  );
+}
+
+function downloadCsv(code) {
+  const mask = filterState.mask;
+  const lines = ["RollNumber,StudentName,Course,Present,Late,Absent,Total,Percentage,Status"];
+  state.students.forEach((st,i) => {
+    const s = stuCourseStats(st.id, code);
+    lines.push([mask?`ANON-${String(i+1).padStart(3,"0")}`:st.id, `"${mask?`Student ${i+1}`:st.name}"`, code, s.p, s.l, s.a, s.total, `${s.pct}%`, s.risk?"Shortage":"Eligible"].join(","));
   });
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url;
-  a.download = `attendance_${courseCode}_${state.meta.today}${maskNames ? "_masked" : ""}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  addAudit("EXPORTED_REPORT", courseCode, `Exported CSV (${maskNames ? "privacy-masked" : "identifiable"}).`);
-  showToast(`CSV downloaded: attendance_${courseCode}_${state.meta.today}.csv`, "success");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" }));
+  a.download = `attendance_${code}_${state.meta.today}${mask?"_masked":""}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  logAudit("EXPORTED_REPORT", code, `CSV downloaded (${mask?"masked":"full"}).`);
+  closeModal(); toast(`Downloaded ${a.download}`, "ok");
 }
 
-/* ---------- ADMIN VIEWS ---------- */
-function renderAdminDashboard() {
-  const avgs = state.courses.map(c => ({ course: c, ...computeCourseAverage(c.code) }));
-  const overallAvg = Math.round((avgs.reduce((s, x) => s + x.avg, 0) / avgs.length) * 10) / 10;
-  const escalated = state.correctionRequests.filter(r => r.status === "Escalated").length;
-  const totalRisk = avgs.reduce((s, x) => s + x.atRiskCount, 0);
+/* ---------- ADMIN ---------- */
+function viewAdminDash() {
+  const avs = state.courses.map(c => ({ c, ...courseAvg(c.code) }));
+  const overall = Math.round((avs.reduce((s,x)=>s+x.avg,0)/avs.length)*10)/10;
+  const escCnt = state.correctionRequests.filter(x => x.status === "Escalated").length;
+  const risk = avs.reduce((s,x)=>s+x.risk,0);
 
   return `
     <div class="kpi-grid">
-      <div class="kpi-card info">
-        <div class="kpi-label">Department Avg Attendance</div>
-        <div class="kpi-value tabular">${overallAvg}%</div>
-        <div class="kpi-foot">${state.courses.length} active CS courses</div>
-      </div>
-      <div class="kpi-card warn">
-        <div class="kpi-label">Escalated Overrides</div>
-        <div class="kpi-value tabular">${escalated}</div>
-        <div class="kpi-foot">Locked sessions needing Admin review</div>
-      </div>
-      <div class="kpi-card alert">
-        <div class="kpi-label">Total Shortage Alerts</div>
-        <div class="kpi-value tabular">${totalRisk}</div>
-        <div class="kpi-foot">Student-course records &lt;75%</div>
-      </div>
-      <div class="kpi-card good">
-        <div class="kpi-label">Audit Log Entries</div>
-        <div class="kpi-value tabular">${state.auditLogs.length}</div>
-        <div class="kpi-foot">Full modification traceability</div>
-      </div>
+      <div class="kpi good"><div class="kpi-lbl">Dept Avg</div><div class="kpi-val tabular">${overall}%</div><div class="kpi-sub">4 courses</div></div>
+      <div class="kpi ${escCnt?"warn":""}"><div class="kpi-lbl">Escalated</div><div class="kpi-val tabular">${escCnt}</div><div class="kpi-sub">Locked overrides</div></div>
+      <div class="kpi risk"><div class="kpi-lbl">Shortages</div><div class="kpi-val tabular">${risk}</div><div class="kpi-sub">Below 75%</div></div>
+      <div class="kpi"><div class="kpi-lbl">Audit Logs</div><div class="kpi-val tabular">${state.auditLogs.length}</div><div class="kpi-sub">Immutable</div></div>
     </div>
 
     <div class="grid-2">
       <div class="card mb-0">
-        <div class="card-header">
-          <h2 class="card-title">Course Attendance Health</h2>
-          <button class="btn btn-secondary btn-sm" onclick="navigate('reports')">Open Reports</button>
-        </div>
+        <div class="card-head"><h2 class="card-title">Course Health</h2><button class="btn btn-secondary btn-sm" onclick="go('reports')">Reports</button></div>
         <div class="card-body">
-          ${avgs.map(a => {
-            const cls = a.avg < 78 ? "risk" : a.avg < 85 ? "warn" : "good";
-            return `
-              <div class="course-bar-row">
-                <div class="course-bar-name"><strong>${a.course.code}</strong><div class="text-subtle" style="font-size:11.5px">${escapeHtml(a.course.instructorName)}</div></div>
-                <div><div class="progress-track"><div class="progress-fill ${cls}" style="width:${a.avg}%"></div></div>
-                <div class="text-subtle" style="font-size:11px;margin-top:3px">${a.atRiskCount} students below 75%</div></div>
-                <div class="text-right tabular"><strong>${a.avg}%</strong></div>
-              </div>
-            `;
-          }).join("")}
+          ${avs.map(a => `
+            <div class="course-row">
+              <div class="course-name"><strong>${a.c.code}</strong><span>${esc(a.c.instructor)}</span></div>
+              <div class="track-wrap"><div class="track"><div class="fill ${a.avg<86?"warn":"good"}" style="width:${a.avg}%"></div></div></div>
+              <div class="pct-col tabular">${a.avg}%<small class="text-danger">${a.risk} risk</small></div>
+            </div>`).join("")}
         </div>
       </div>
 
       <div class="card mb-0">
-        <div class="card-header">
-          <h2 class="card-title">Recent Audit Activity</h2>
-          <button class="btn btn-ghost btn-sm" onclick="navigate('audit')">Full Log →</button>
-        </div>
+        <div class="card-head"><h2 class="card-title">Recent Audit</h2><button class="btn btn-ghost btn-sm" onclick="go('audit')">All →</button></div>
         <div class="card-body">
-          ${state.auditLogs.slice(0, 5).map(l => `
-            <div style="border-bottom:1px solid var(--border);padding:8px 0;font-size:12.5px;">
-              <div class="flex justify-between gap-2"><strong>${escapeHtml(l.action.replace(/_/g," "))}</strong><span class="text-subtle tabular" style="font-size:11px">${l.timestamp}</span></div>
-              <div class="text-muted">${escapeHtml(l.details)}</div>
-            </div>
-          `).join("")}
+          ${state.auditLogs.slice(0,4).map(l => `
+            <div style="padding:7px 0;border-bottom:1px solid var(--border);font-size:12.5px">
+              <div class="flex justify-between"><strong>${esc(l.action.replace(/_/g," "))}</strong><span class="text-subtle tabular" style="font-size:11px">${l.timestamp}</span></div>
+              <div class="text-muted">${esc(l.details)}</div>
+            </div>`).join("")}
         </div>
       </div>
-    </div>
-  `;
+    </div>`;
 }
 
-function renderAuditPage() {
+function viewAudit() {
   return `
     <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">System Audit Trail Log (Read-Only)</h2>
-          <p class="card-desc">Prevents unauthorized silent edits by recording actor, timestamp, and reason for every change.</p>
-        </div>
-      </div>
+      <div class="card-head"><h2 class="card-title">Immutable Audit Log (${state.auditLogs.length})</h2></div>
       <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Log ID</th><th>Timestamp</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr>
-          </thead>
+        <table class="rtable">
+          <thead><tr><th>ID</th><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
           <tbody>
             ${state.auditLogs.map(l => `
               <tr>
-                <td class="tabular"><strong>${l.id}</strong></td>
-                <td class="tabular text-subtle">${l.timestamp}</td>
-                <td>${escapeHtml(l.actor)}</td>
-                <td><span class="badge badge-info">${escapeHtml(l.action)}</span></td>
-                <td><strong>${escapeHtml(l.target)}</strong></td>
-                <td>${escapeHtml(l.details)}</td>
-              </tr>
-            `).join("")}
+                <td data-label="ID" class="tabular"><strong>${l.id}</strong></td>
+                <td data-label="Time" class="tabular text-subtle">${l.timestamp}</td>
+                <td data-label="Actor">${esc(l.actor)}</td>
+                <td data-label="Action"><span class="badge b-info">${esc(l.action)}</span></td>
+                <td data-label="Details" class="m-full">${esc(l.details)}</td>
+              </tr>`).join("")}
           </tbody>
         </table>
       </div>
-    </div>
-  `;
+    </div>`;
 }
 
-function renderSettingsPage() {
-  return `
-    <div class="card">
-      <div class="card-header"><h2 class="card-title">Attendance & Security Policies</h2></div>
-      <div class="card-body">
-        <div class="form-grid">
-          <div class="form-group">
-            <label for="polThresh">Minimum Eligibility Threshold (%)</label>
-            <input id="polThresh" type="number" min="50" max="95" class="form-control" value="${state.meta.minAttendanceThreshold}">
-            <span class="form-hint">Students below this threshold are flagged At Risk.</span>
-          </div>
-          <div class="form-group">
-            <label for="polLock">Teacher Edit Lock Window (Hours)</label>
-            <input id="polLock" type="number" min="12" max="168" class="form-control" value="${state.meta.editLockHours}">
-            <span class="form-hint">Sessions older than this require Admin override.</span>
-          </div>
-        </div>
-        <button class="btn btn-primary" onclick="savePolicies()">Save Policy Changes</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="card-header"><h2 class="card-title">Role-Based Access Control (RBAC) Matrix</h2></div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Permission</th><th>Student</th><th>Teacher</th><th>Admin</th></tr></thead>
-          <tbody>
-            <tr><td>View own attendance history</td><td>✓ Allowed</td><td>—</td><td>—</td></tr>
-            <tr><td>View other students' attendance</td><td>✕ Blocked (Privacy)</td><td>✓ Assigned courses</td><td>✓ All courses</td></tr>
-            <tr><td>Mark / edit unlocked attendance</td><td>✕ Blocked</td><td>✓ Within ${state.meta.editLockHours}h</td><td>✓ Override w/ log</td></tr>
-            <tr><td>Edit locked session (&gt;${state.meta.editLockHours}h)</td><td>✕ Blocked</td><td>↑ Escalate only</td><td>✓ Logged override</td></tr>
-            <tr><td>Export department CSV reports</td><td>✕ Blocked</td><td>✓ Own courses</td><td>✓ All (+ Masking)</td></tr>
-            <tr><td>View immutable audit trail</td><td>✕ Blocked</td><td>✕ Blocked</td><td>✓ Read-only</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  `;
-}
-function savePolicies() {
-  const th = Number(document.getElementById("polThresh").value);
-  const lk = Number(document.getElementById("polLock").value);
-  if (th < 50 || th > 95 || lk < 12 || lk > 168) {
-    showToast("Enter threshold (50–95%) and lock window (12–168h).", "error");
-    return;
-  }
-  state.meta.minAttendanceThreshold = th;
-  state.meta.editLockHours = lk;
-  addAudit("POLICY_UPDATE", "System Settings", `Updated threshold to ${th}% and edit lock to ${lk}h.`);
-  saveState();
-  showToast("Policies updated and logged.", "success");
-  render();
-}
-
-function renderHelpPage() {
-  return `
-    <div class="card">
-      <div class="card-header"><h2 class="card-title">Attendance Policy & User Guide</h2></div>
-      <div class="card-body">
-        <p><strong>1. Eligibility Rule:</strong> You must maintain at least <strong>${state.meta.minAttendanceThreshold}%</strong> attendance in each course. Both <em>Present</em> and <em>Late</em> count as attended; <em>Late</em> is flagged for discipline tracking.</p>
-        <p><strong>2. Privacy Guarantee:</strong> Only you, your course teacher, and authorized academic administrators can view your attendance record. Other students can never view your data.</p>
-        <p><strong>3. Correction Workflow:</strong> If a lecture is marked incorrectly, submit a <strong>Correction Request</strong> with the course code, date, and optional proof. Sessions older than <strong>${state.meta.editLockHours} hours</strong> are locked and automatically escalated to the Administrator.</p>
-        <p><strong>4. Accessibility:</strong> All controls support keyboard navigation (<code>Tab</code> / <code>Enter</code> / <code>Esc</code>), clear focus outlines, high-contrast colors (WCAG 2.1 AA), and mobile screen sizes.</p>
-      </div>
-    </div>
-  `;
+/* ---------- HELP MODAL (Available to ALL Roles!) ---------- */
+function openHelpModal() {
+  openModal(
+    "Policy & Shortcuts",
+    `<ul style="padding-left:18px;margin:0;line-height:1.65;font-size:13px">
+      <li><strong>75% rule:</strong> Present + Late count as attended.</li>
+      <li><strong>48h lock:</strong> Older sessions require Admin override.</li>
+      <li><strong>Privacy:</strong> Students see only their own records; exports can mask names/IDs.</li>
+      <li><strong>Shortcuts:</strong> <code>Tab</code> move · <code>Esc</code> close modal.</li>
+    </ul>`,
+    `<button class="btn btn-primary" onclick="closeModal()">Got it</button>`
+  );
 }
 
 /* ---------- MODAL & TOAST ---------- */
-function openModal(title, bodyHtml, footHtml) {
-  document.getElementById("modalTitle").textContent = title;
-  document.getElementById("modalBody").innerHTML = bodyHtml;
-  document.getElementById("modalFoot").innerHTML = footHtml;
+function openModal(t, body, foot) {
+  document.getElementById("modalTitle").textContent = t;
+  document.getElementById("modalBody").innerHTML = body;
+  document.getElementById("modalFoot").innerHTML = foot;
   document.getElementById("modalBackdrop").classList.remove("hidden");
 }
-function closeModal() {
-  document.getElementById("modalBackdrop").classList.add("hidden");
-}
-function showToast(msg, type = "info") {
-  const c = document.getElementById("toastContainer");
+function closeModal() { document.getElementById("modalBackdrop").classList.add("hidden"); }
+function toast(msg, type = "info") {
   const el = document.createElement("div");
   el.className = `toast ${type}`;
   el.textContent = msg;
-  c.appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  document.getElementById("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 3200);
 }
 
-/* ---------- QUICK TAP-ONLY FEEDBACK → WHATSAPP ---------- */
-const QF_ISSUE_OPTIONS = [
-  "Nothing (looks good)",
-  "Marking dropdowns feel slow",
-  "Request form needs auto-fill",
-  "Hard to find <75% filter",
-  "Table cuts off on phone",
-  "Admin queue needs status tabs",
-  "Colors / icons / text unclear",
-  "Other"
-];
-
-let qfData = {
-  rating: 0,
-  tried: "All 3",
-  tech: "Moderate",
-  clarity: "4",
-  speed: "4",
-  privacy: "4",
-  useAgain: "Yes",
-  issues: [],
-  otherText: ""
-};
+/* ---------- QUICK TAP-ONLY FEEDBACK (v2) ---------- */
+const QF_ISSUES = ["None (great!)", "Still cluttered", "Hard to find filter", "Mobile layout issue", "Results upload issue", "Other"];
+let qf = { rating: 0, tried: "All 3", tech: "Moderate", clarity: "5", speed: "5", privacy: "5", use: "Yes", issues: [], other: "" };
 
 function openQuickFeedback() {
-  const device = window.innerWidth <= 768 ? "Phone" : "Laptop";
-  const showOther = qfData.issues.includes("Other");
   openModal(
-    "Quick 15-Second Feedback (No Typing)",
-    `<div class="qf-section">
-       <label>1. Overall ease of use? *</label>
-       <div class="star-row" role="group" aria-label="Overall rating out of 5">
-         ${[1,2,3,4,5].map(n => `<button type="button" class="star-btn ${qfData.rating===n?"selected":""}" data-star="${n}" onclick="selectQfStar(${n})">${n} ★</button>`).join("")}
+    "Quick v2 Feedback (No Typing)",
+    `<div class="qf-sec">
+       <label>1. Overall rating? *</label>
+       <div class="star-row">${[1,2,3,4,5].map(n => `<button type="button" class="star-btn ${qf.rating===n?"selected":""}" data-s="${n}" onclick="qf.rating=${n};document.querySelectorAll('.star-btn').forEach(b=>b.classList.toggle('selected',Number(b.dataset.s)===${n}))">${n} ★</button>`).join("")}</div>
+     </div>
+     <div class="qf-sec">
+       <label>2. Tech level</label>
+       <div class="chip-row">${["Beginner","Moderate","Tech-Savvy"].map(v => `<button type="button" class="chip ${qf.tech===v?"selected":""}" onclick="qf.tech='${v}';this.parentElement.querySelectorAll('.chip').forEach(b=>b.classList.remove('selected'));this.classList.add('selected')">${v}</button>`).join("")}</div>
+     </div>
+     <div class="qf-sec">
+       <label>3. Quick scores (1–5)</label>
+       <div class="qf-grid">
+         <div><label>Clarity</label><select class="input" onchange="qf.clarity=this.value">${["5","4","3","2","1"].map(v=>`<option ${qf.clarity===v?"selected":""}>${v}</option>`).join("")}</select></div>
+         <div><label>Speed</label><select class="input" onchange="qf.speed=this.value">${["5","4","3","2","1"].map(v=>`<option ${qf.speed===v?"selected":""}>${v}</option>`).join("")}</select></div>
+         <div><label>Privacy</label><select class="input" onchange="qf.privacy=this.value">${["5","4","3","2","1"].map(v=>`<option ${qf.privacy===v?"selected":""}>${v}</option>`).join("")}</select></div>
        </div>
      </div>
-
-     <div class="qf-section">
-       <label>2. Which part did you try?</label>
-       <div class="chip-row">
-         ${["Student","Teacher","Admin","All 3"].map(v => `<button type="button" class="chip-btn ${qfData.tried===v?"selected":""}" onclick="setQfField('tried','${v}',this)">${v}</button>`).join("")}
-       </div>
-     </div>
-
-     <div class="qf-section">
-       <label>3. Your tech comfort level</label>
-       <div class="chip-row">
-         ${["Beginner","Moderate","Tech-Savvy"].map(v => `<button type="button" class="chip-btn ${qfData.tech===v?"selected":""}" onclick="setQfField('tech','${v}',this)">${v}</button>`).join("")}
-       </div>
-     </div>
-
-     <div class="qf-section">
-       <label>4. Quick ratings (1 = Poor, 5 = Great)</label>
-       <div class="qf-mini-grid">
-         <div>
-           <label for="qfClarity">Alerts &amp; clarity</label>
-           <select id="qfClarity" class="form-control" onchange="qfData.clarity=this.value">
-             ${["5","4","3","2","1"].map(v => `<option value="${v}" ${qfData.clarity===v?"selected":""}>${v} / 5</option>`).join("")}
-           </select>
-         </div>
-         <div>
-           <label for="qfSpeed">Speed / steps</label>
-           <select id="qfSpeed" class="form-control" onchange="qfData.speed=this.value">
-             ${["5","4","3","2","1"].map(v => `<option value="${v}" ${qfData.speed===v?"selected":""}>${v} / 5</option>`).join("")}
-           </select>
-         </div>
-         <div>
-           <label for="qfPrivacy">Privacy trust</label>
-           <select id="qfPrivacy" class="form-control" onchange="qfData.privacy=this.value">
-             ${["5","4","3","2","1"].map(v => `<option value="${v}" ${qfData.privacy===v?"selected":""}>${v} / 5</option>`).join("")}
-           </select>
-         </div>
-       </div>
-     </div>
-
-     <div class="qf-section">
-       <label>5. Anything confusing? (Tap all that apply)</label>
-       <div class="chip-row">
-         ${QF_ISSUE_OPTIONS.map((opt, idx) => {
-           const sel = qfData.issues.includes(opt);
-           const cls = opt.startsWith("Nothing") ? "good" : "issue";
-           return `<button type="button" class="chip-btn ${cls} ${sel?"selected":""}" onclick="toggleQfIssue(${idx}, this)">${escapeHtml(opt)}</button>`;
-         }).join("")}
-       </div>
-       <input id="qfOther" class="form-control mt-2 ${showOther?"":"hidden"}" placeholder="Short note (optional)..." value="${escapeHtml(qfData.otherText)}" oninput="qfData.otherText=this.value">
-     </div>
-
-     <div class="qf-section mb-0">
-       <label>6. Prefer this over paper / old portal?</label>
-       <div class="chip-row">
-         ${["Yes","Maybe","No"].map(v => `<button type="button" class="chip-btn ${qfData.useAgain===v?"selected":""}" onclick="setQfField('useAgain','${v}',this)">${v}</button>`).join("")}
-       </div>
-       <div class="form-hint mt-2">Auto-detected device: <strong>${device}</strong></div>
+     <div class="qf-sec mb-0">
+       <label>4. Any issues left?</label>
+       <div class="chip-row">${QF_ISSUES.map((o,i)=>`<button type="button" class="chip ${i===0?"ok":"bad"} ${qf.issues.includes(o)?"selected":""}" onclick="toggleQf(${i},this)">${o}</button>`).join("")}</div>
+       <input id="qfO" class="input mt-2 ${qf.issues.includes("Other")?"":"hidden"}" placeholder="Short note..." value="${esc(qf.other)}" oninput="qf.other=this.value">
      </div>`,
-    `<button type="button" class="btn btn-secondary btn-sm" onclick="copyQuickFeedback()">Copy Text</button>
-     <button type="button" class="btn btn-success" onclick="sendQuickFeedbackWhatsApp()">Send on WhatsApp</button>`
+    `<button class="btn btn-secondary btn-sm" onclick="copyQf()">Copy</button>
+     <button class="btn btn-success" onclick="sendQf()">Send on WhatsApp</button>`
   );
 }
-function selectQfStar(n) {
-  qfData.rating = n;
-  document.querySelectorAll(".star-btn").forEach(b => b.classList.toggle("selected", Number(b.dataset.star) === n));
-}
-function setQfField(field, val, btn) {
-  qfData[field] = val;
-  btn.parentElement.querySelectorAll(".chip-btn").forEach(b => b.classList.remove("selected"));
-  btn.classList.add("selected");
-}
-function toggleQfIssue(idx, btn) {
-  const opt = QF_ISSUE_OPTIONS[idx];
-  const isNone = opt === "Nothing (looks good)";
-  if (isNone) {
-    qfData.issues = qfData.issues.includes(opt) ? [] : [opt];
-  } else {
-    qfData.issues = qfData.issues.filter(x => x !== "Nothing (looks good)");
-    if (qfData.issues.includes(opt)) qfData.issues = qfData.issues.filter(x => x !== opt);
-    else qfData.issues.push(opt);
+function toggleQf(i, btn) {
+  const o = QF_ISSUES[i];
+  if (i === 0) qf.issues = qf.issues.includes(o) ? [] : [o];
+  else {
+    qf.issues = qf.issues.filter(x => x !== QF_ISSUES[0]);
+    qf.issues = qf.issues.includes(o) ? qf.issues.filter(x => x !== o) : [...qf.issues, o];
   }
-  btn.parentElement.querySelectorAll(".chip-btn").forEach((b, i) => {
-    b.classList.toggle("selected", qfData.issues.includes(QF_ISSUE_OPTIONS[i]));
-  });
-  const otherEl = document.getElementById("qfOther");
-  if (otherEl) otherEl.classList.toggle("hidden", !qfData.issues.includes("Other"));
+  btn.parentElement.querySelectorAll(".chip").forEach((b,idx) => b.classList.toggle("selected", qf.issues.includes(QF_ISSUES[idx])));
+  const oe = document.getElementById("qfO"); if (oe) oe.classList.toggle("hidden", !qf.issues.includes("Other"));
 }
-function buildQuickFeedbackText() {
-  const device = window.innerWidth <= 768 ? "Phone" : "Laptop";
-  const issuesList = qfData.issues.map(i => i === "Other" && qfData.otherText.trim() ? `Other: ${qfData.otherText.trim()}` : i);
-  return [
-    "AttendEase v1 Review",
-    `Device: ${device} | Tech: ${qfData.tech} | Tried: ${qfData.tried}`,
-    `Ease: ${qfData.rating}/5 | Clarity: ${qfData.clarity}/5 | Speed: ${qfData.speed}/5 | Privacy: ${qfData.privacy}/5`,
-    `Prefer vs old: ${qfData.useAgain}`,
-    `Issues: ${issuesList.length ? issuesList.join(", ") : "None selected"}`
-  ].join("\n");
+function qfText() {
+  const dev = window.innerWidth <= 768 ? "Phone" : "Laptop";
+  const iss = qf.issues.map(x => x==="Other" && qf.other.trim() ? `Other: ${qf.other.trim()}` : x);
+  return `AttendEase v2 Review\nDevice: ${dev} | Tech: ${qf.tech}\nEase: ${qf.rating}/5 | Clarity: ${qf.clarity}/5 | Speed: ${qf.speed}/5 | Privacy: ${qf.privacy}/5\nIssues: ${iss.length ? iss.join(", ") : "None"}`;
 }
-function sendQuickFeedbackWhatsApp() {
-  if (!qfData.rating) {
-    showToast("Please tap a star rating (1–5) at the top first.", "warn");
-    return;
-  }
-  const url = `https://wa.me/?text=${encodeURIComponent(buildQuickFeedbackText())}`;
-  window.open(url, "_blank", "noopener");
-  showToast("Opening WhatsApp — pick the chat and hit Send!", "success");
-  closeModal();
+function sendQf() {
+  if (!qf.rating) { toast("Tap a star rating first.", "warn"); return; }
+  window.open(`https://wa.me/?text=${encodeURIComponent(qfText())}`, "_blank", "noopener");
+  closeModal(); toast("Opening WhatsApp...", "ok");
 }
-function copyQuickFeedback() {
-  if (!qfData.rating) {
-    showToast("Please tap a star rating (1–5) at the top first.", "warn");
-    return;
-  }
-  const txt = buildQuickFeedbackText();
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(txt).then(() => showToast("Feedback copied! Paste it into WhatsApp.", "success"));
-  } else {
-    prompt("Copy this feedback:", txt);
-  }
+function copyQf() {
+  if (!qf.rating) { toast("Tap a star rating first.", "warn"); return; }
+  navigator.clipboard?.writeText(qfText()).then(() => toast("Copied!", "ok"));
 }
 
-/* ---------- USABILITY TEST RECORDER (Facilitator Helper) ---------- */
+/* ---------- TEST RECORDER ---------- */
 function toggleRecorder() {
-  const open = document.getElementById("recorderDrawer").classList.toggle("open");
+  const open = document.getElementById("recDrawer").classList.toggle("open");
   document.body.classList.toggle("recorder-open", open);
 }
-function startTask(idx) {
-  if (recorderState.activeTask !== null) stopTask();
-  recorderState.activeTask = idx;
-  recorderState.startedAt = Date.now();
-  recorderState.results[idx].status = "Running";
-  const t = TEST_TASKS[idx];
-  switchRole(t.role);
-  clearInterval(timerInterval);
-  timerInterval = setInterval(renderRecorder, 250);
-  renderRecorder();
+function startT(i) {
+  if (rec.active !== null) stopT("Pass");
+  rec.active = i; rec.start = Date.now(); rec.items[i].st = "Running";
+  switchRole(TASKS[i].role);
+  clearInterval(recTick); recTick = setInterval(renderRec, 250); renderRec();
 }
-function stopTask(finalStatus = "Pass") {
-  const idx = recorderState.activeTask;
-  if (idx === null) return;
-  const elapsed = Math.round((Date.now() - recorderState.startedAt) / 100) / 10;
-  recorderState.results[idx].seconds = Math.round((recorderState.results[idx].seconds + elapsed) * 10) / 10;
-  recorderState.results[idx].status = finalStatus;
-  recorderState.activeTask = null;
-  recorderState.startedAt = null;
-  clearInterval(timerInterval);
-  saveRecorder();
-  renderRecorder();
+function stopT(st) {
+  const i = rec.active; if (i === null) return;
+  rec.items[i].sec = Math.round((rec.items[i].sec + (Date.now()-rec.start)/1000)*10)/10;
+  rec.items[i].st = st; rec.active = null; rec.start = null;
+  clearInterval(recTick); saveRec(); renderRec();
 }
-function addTaskError(idx) {
-  recorderState.results[idx].errors += 1;
-  saveRecorder();
-  renderRecorder();
-}
-function resetRecorder() {
-  if (!confirm("Clear current participant's timed results?")) return;
-  clearInterval(timerInterval);
-  recorderState.activeTask = null;
-  recorderState.startedAt = null;
-  recorderState.results = TEST_TASKS.map(t => ({ id: t.id, seconds: 0, errors: 0, status: "Not Run", note: "" }));
-  recorderState.sus = 0;
-  saveRecorder();
-  renderRecorder();
-}
-function copyRecorderSummary() {
-  const lines = [
-    `Participant: ${recorderState.participant} | Tech Expertise: ${recorderState.expertise} | SUS/Satisfaction: ${recorderState.sus || "N/A"}/5`
-  ];
-  recorderState.results.forEach(r => {
-    lines.push(`${r.id}: ${r.status} | Time: ${r.seconds}s | Errors: ${r.errors} | Note: ${r.note || "-"}`);
-  });
-  const txt = lines.join("\n");
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(txt).then(() => showToast("Results copied! Paste into chat or your notes.", "success"));
-  } else {
-    prompt("Copy these results:", txt);
-  }
-}
-function renderRecorder() {
-  const body = document.getElementById("recorderBody");
-  if (!body) return;
-  const btn = document.getElementById("recorderBtn");
-  if (btn) btn.classList.toggle("recording", recorderState.activeTask !== null);
-
-  body.innerHTML = `
-    <p class="text-subtle" style="margin-top:0">Use this helper during real user testing to capture genuine completion time, errors, and pass/fail for <strong>Rubric Criterion 4</strong>.</p>
-    <div class="form-grid" style="gap:8px;margin-bottom:8px;">
-      <div class="form-group mb-0">
-        <label for="recP">Participant ID</label>
-        <input id="recP" class="form-control" value="${escapeHtml(recorderState.participant)}" onchange="recorderState.participant=this.value;saveRecorder()">
-      </div>
-      <div class="form-group mb-0">
-        <label for="recE">Tech Level</label>
-        <select id="recE" class="form-control" onchange="recorderState.expertise=this.value;saveRecorder()">
-          ${["Low","Moderate","High"].map(lvl => `<option ${recorderState.expertise===lvl?"selected":""}>${lvl}</option>`).join("")}
-        </select>
-      </div>
+function renderRec() {
+  const el = document.getElementById("recBody"); if (!el) return;
+  document.getElementById("recBtn")?.classList.toggle("rec-on", rec.active !== null);
+  el.innerHTML = `
+    <div class="form-grid" style="margin-bottom:8px">
+      <div><label style="font-size:11px">ID</label><input class="input" value="${esc(rec.p)}" onchange="rec.p=this.value;saveRec()"></div>
+      <div><label style="font-size:11px">Tech</label><select class="input" onchange="rec.level=this.value;saveRec()">${["Low","Moderate","High"].map(l=>`<option ${rec.level===l?"selected":""}>${l}</option>`).join("")}</select></div>
     </div>
-    ${TEST_TASKS.map((t, i) => {
-      const r = recorderState.results[i];
-      const running = recorderState.activeTask === i;
-      const liveSec = running ? Math.round((Date.now() - recorderState.startedAt) / 100) / 10 + r.seconds : r.seconds;
-      return `
-        <div class="task-card ${running ? "active" : ""}">
-          <div class="task-card-top">
-            <strong>${t.id} (${t.role})</strong>
-            <span class="timer-pill">${liveSec.toFixed(1)}s</span>
-          </div>
-          <div class="text-muted" style="font-size:11.5px">${t.label}</div>
-          <div class="task-metrics">
-            ${running
-              ? `<button class="btn btn-success btn-sm" onclick="stopTask('Pass')">Pass</button>
-                 <button class="btn btn-danger btn-sm" onclick="stopTask('Fail')">Fail</button>`
-              : `<button class="btn btn-primary btn-sm" onclick="startTask(${i})">${r.seconds>0?"Resume":"Start"}</button>`}
-            <button class="btn btn-secondary btn-sm" onclick="addTaskError(${i})">+1 Error (${r.errors})</button>
-            <span class="badge ${r.status==="Pass"?"badge-approved":r.status==="Fail"?"badge-rejected":"badge-neutral"}">${r.status}</span>
-          </div>
-          <input class="form-control mt-2" style="padding:5px 7px;font-size:11.5px" placeholder="Observation / think-aloud note..." value="${escapeHtml(r.note)}" onchange="recorderState.results[${i}].note=this.value;saveRecorder()">
+    ${TASKS.map((t,i) => {
+      const r = rec.items[i], on = rec.active === i;
+      const sec = on ? r.sec + (Date.now()-rec.start)/1000 : r.sec;
+      return `<div class="t-card ${on?"on":""}">
+        <div class="flex justify-between"><strong>${t.id} (${t.role})</strong><span class="tabular"><strong>${sec.toFixed(1)}s</strong></span></div>
+        <div class="text-muted" style="margin:3px 0 6px">${t.text}</div>
+        <div class="flex gap-2" style="flex-wrap:wrap">
+          ${on ? `<button class="btn btn-success btn-sm" onclick="stopT('Pass')">Pass</button><button class="btn btn-danger btn-sm" onclick="stopT('Fail')">Fail</button>`
+               : `<button class="btn btn-primary btn-sm" onclick="startT(${i})">Start</button>`}
+          <button class="btn btn-secondary btn-sm" onclick="rec.items[${i}].err++;saveRec();renderRec()">+1 Err (${r.err})</button>
+          <span class="badge b-muted">${r.st}</span>
         </div>
-      `;
+      </div>`;
     }).join("")}
-    <div class="form-group mt-2">
-      <label for="recSat">Overall Satisfaction (1 = Very Poor, 5 = Excellent)</label>
-      <select id="recSat" class="form-control" onchange="recorderState.sus=Number(this.value);saveRecorder()">
-        <option value="0">—</option>
-        ${[1,2,3,4,5].map(n => `<option value="${n}" ${recorderState.sus===n?"selected":""}>${n} / 5</option>`).join("")}
-      </select>
-    </div>
-    <div class="flex gap-2" style="flex-wrap:wrap">
-      <button class="btn btn-primary btn-sm" onclick="copyRecorderSummary()">Copy Summary</button>
-      <button class="btn btn-secondary btn-sm" onclick="resetRecorder()">Reset Participant</button>
-    </div>
-  `;
+    <div class="flex gap-2 mt-2">
+      <button class="btn btn-primary btn-sm" onclick="navigator.clipboard?.writeText(rec.p+' ('+rec.level+'):\\n'+rec.items.map(x=>x.id+' '+x.st+' '+x.sec+'s err='+x.err).join('\\n')).then(()=>toast('Copied!','ok'))">Copy</button>
+      <button class="btn btn-secondary btn-sm" onclick="clearInterval(recTick);rec={p:'P2',level:'Moderate',active:null,start:null,items:TASKS.map(t=>({id:t.id,sec:0,err:0,st:'Idle',note:''})),sat:0};saveRec();renderRec()">Reset</button>
+    </div>`;
 }
 
-// Close modal on Esc
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
 
-// Boot (supports optional ?role=student|teacher|admin&page=... deep links)
-(function initFromQuery() {
+// Query deep-link boot (?role=teacher&page=mark)
+(function boot() {
   try {
-    const params = new URLSearchParams(window.location.search);
-    const r = params.get("role");
-    const p = params.get("page");
-    if (r && ["student", "teacher", "admin"].includes(r)) {
-      currentRole = r;
+    const q = new URLSearchParams(window.location.search);
+    const r = q.get("role"), p = q.get("page");
+    if (r && ["student","teacher","admin"].includes(r)) {
+      role = r;
       document.querySelectorAll(".role-btn").forEach(b => b.classList.toggle("active", b.dataset.role === r));
     }
-    if (p && PAGE_TITLES[currentRole] && PAGE_TITLES[currentRole][p]) {
-      currentPage = p;
-    }
-    if (params.get("adv") === "1") advFiltersOpen = true;
-    if (params.get("rec") === "1") {
-      document.getElementById("recorderDrawer").classList.add("open");
-      document.body.classList.add("recorder-open");
-    }
+    if (p && TITLES[p]?.[role]) page = p;
+    if (q.get("pill")) filterState.pill = q.get("pill");
   } catch (e) {}
+  render();
 })();
-render();
