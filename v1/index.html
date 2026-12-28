@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AttendEase — Attendance Management System (Prototype v1.0 | CSC-301 HCI CCP)</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Slim Prototype Role & Utility Bar -->
+  <div class="proto-bar" role="region" aria-label="Prototype Controls">
+    <div class="proto-bar-left">
+      <span class="proto-badge">v1.0 Initial</span>
+      <span class="proto-title">AttendEase • UET Lahore CSC-301 HCI CCP</span>
+    </div>
+    <div class="role-switcher" role="group" aria-label="Switch User Role">
+      <button type="button" class="role-btn active" data-role="student" onclick="switchRole('student')">Student</button>
+      <button type="button" class="role-btn" data-role="teacher" onclick="switchRole('teacher')">Teacher</button>
+      <button type="button" class="role-btn" data-role="admin" onclick="switchRole('admin')">Admin</button>
+    </div>
+    <div class="proto-bar-right">
+      <button type="button" id="feedbackBtn" class="proto-util-btn feedback-cta" onclick="openQuickFeedback()">★ Feedback</button>
+      <a class="proto-util-btn" href="wireframes.html" target="_blank" rel="noopener">Wireframes</a>
+      <button type="button" id="recorderBtn" class="proto-util-btn" onclick="toggleRecorder()">Test Recorder</button>
+      <button type="button" class="proto-util-btn" onclick="resetDemoData()" title="Reset demo records">Reset</button>
+    </div>
+  </div>
+
+  <!-- Application Shell -->
+  <div class="app-shell">
+    <div id="sidebarOverlay" class="sidebar-overlay" onclick="closeSidebar()"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">AE</div>
+        <div class="brand-text">
+          <strong>AttendEase</strong>
+          <span>UET Lahore • CS New Campus</span>
+        </div>
+      </div>
+      <div class="nav-section-label">Navigation</div>
+      <ul id="navList" class="nav-list"></ul>
+      <div id="sidebarUser" class="sidebar-user"></div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="app-header">
+        <div class="header-left">
+          <button type="button" class="menu-toggle" aria-label="Toggle Menu" onclick="toggleSidebar()">☰</button>
+          <div>
+            <h1 id="pageTitle" class="page-title">Student Dashboard</h1>
+            <div id="pageSubtitle" class="page-subtitle"></div>
+          </div>
+        </div>
+        <div class="header-right">
+          <span id="privacyPill" class="privacy-pill"></span>
+        </div>
+      </header>
+
+      <main id="mainContent" class="content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Confirmation / Decision Modal -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="modalTitle">Confirm Action</h3>
+        <button type="button" class="modal-close" aria-label="Close modal" onclick="closeModal()">×</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- Facilitator Usability Test Recorder Drawer -->
+  <aside id="recorderDrawer" class="recorder-drawer" aria-label="Usability Test Recorder">
+    <div class="recorder-head">
+      <strong>⏱ Usability Test Recorder (v1)</strong>
+      <button type="button" class="modal-close" style="color:#fff" aria-label="Close recorder" onclick="toggleRecorder()">×</button>
+    </div>
+    <div id="recorderBody" class="recorder-body"></div>
+  </aside>
+
+  <!-- Toast Notifications -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
